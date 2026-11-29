@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"billing-wallet-service/internal/domain"
 
@@ -105,4 +106,73 @@ func mapNotFound(err error) error {
 	}
 
 	return mapError(err)
+}
+
+// ListTransactions returns the user's wallet history, newest first: its ledger lines,
+// plus deposits and withdrawals that are still pending. A user without a wallet has
+// no history.
+func (r *WalletRepo) ListTransactions(ctx context.Context, userID uuid.UUID, query domain.TransactionQuery) ([]domain.Transaction, error) {
+	var beforeTime *time.Time
+	var beforeKey string
+	if query.Before != nil {
+		beforeTime, beforeKey = &query.Before.CreatedAt, query.Before.SortKey
+	}
+
+	// sort_key breaks ties between entries created at the same instant. Ledger line
+	// ids are zero padded so they compare in numeric order.
+	rows, err := r.pool.Query(ctx, `
+		WITH wallet AS (
+			SELECT w.id AS wallet_id, a.id AS account_id
+			FROM wallets w
+			LEFT JOIN ledger_accounts a ON a.wallet_id = w.id
+			WHERE w.user_id = $1
+		),
+		history AS (
+			SELECT 'l:' || lpad(l.id::text, 19, '0') AS sort_key, l.id AS entry_id, j.id AS journal_id,
+			       j.type, l.amount, l.balance_after, 'COMPLETED' AS status, j.ref_id AS reference_id,
+			       l.created_at
+			FROM ledger_lines l
+			JOIN journals j ON j.id = l.journal_id
+			WHERE l.account_id = (SELECT account_id FROM wallet)
+			UNION ALL
+			SELECT 'd:' || d.id::text, 0, NULL::uuid, 'DEPOSIT', d.amount, NULL::bigint, 'PENDING', d.id,
+			       d.created_at
+			FROM deposits d
+			WHERE d.wallet_id = (SELECT wallet_id FROM wallet) AND d.status = 'PENDING'
+			UNION ALL
+			SELECT 'w:' || x.id::text, 0, NULL::uuid, 'WITHDRAWAL', -x.amount, NULL::bigint, 'PENDING', x.id,
+			       x.created_at
+			FROM withdrawals x
+			WHERE x.wallet_id = (SELECT wallet_id FROM wallet) AND x.status IN ('PENDING', 'APPROVED')
+		)
+		SELECT sort_key, entry_id, journal_id, type, amount, balance_after, status, reference_id, created_at
+		FROM history
+		WHERE ($2::text = '' OR type = $2::text)
+		  AND ($3::timestamptz IS NULL OR (created_at, sort_key) < ($3::timestamptz, $4::text))
+		ORDER BY created_at DESC, sort_key DESC
+		LIMIT $5`,
+		userID, string(query.Type), beforeTime, beforeKey, query.Limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list transactions: %w", mapError(err))
+	}
+	defer rows.Close()
+
+	var items []domain.Transaction
+	for rows.Next() {
+		var t domain.Transaction
+		if err := rows.Scan(
+			&t.Position.SortKey, &t.EntryID, &t.JournalID, &t.Type, &t.Amount, &t.BalanceAfter,
+			&t.Status, &t.ReferenceID, &t.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan transaction: %w", mapError(err))
+		}
+		t.Position.CreatedAt = t.CreatedAt
+		items = append(items, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list transactions: %w", mapError(err))
+	}
+
+	return items, nil
 }

@@ -21,6 +21,7 @@ type WalletStore interface {
 	FindWalletByUserID(ctx context.Context, userID uuid.UUID) (domain.Wallet, error)
 	// CreateWallet returns the user's existing wallet if another request created it first.
 	CreateWallet(ctx context.Context, userID uuid.UUID) (domain.Wallet, error)
+	ListTransactions(ctx context.Context, userID uuid.UUID, query domain.TransactionQuery) ([]domain.Transaction, error)
 }
 
 type DepositStore interface {

@@ -17,6 +17,10 @@ type fakeWalletStore struct {
 	findErr    error
 	createErr  error
 	created    []uuid.UUID
+
+	transactions []domain.Transaction
+	listErr      error
+	queries      []domain.TransactionQuery
 }
 
 func discardLogger() *slog.Logger {
@@ -37,6 +41,15 @@ func (f *fakeWalletStore) CreateWallet(_ context.Context, userID uuid.UUID) (dom
 		return domain.Wallet{}, f.createErr
 	}
 	return domain.Wallet{UserID: userID, Status: domain.WalletActive}, nil
+}
+
+// ListTransactions returns the stored entries, at most query.Limit of them.
+func (f *fakeWalletStore) ListTransactions(_ context.Context, _ uuid.UUID, query domain.TransactionQuery) ([]domain.Transaction, error) {
+	f.queries = append(f.queries, query)
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.transactions[:min(query.Limit, len(f.transactions))], nil
 }
 
 func TestGetWalletReturnsExistingWalletWithoutCreating(t *testing.T) {

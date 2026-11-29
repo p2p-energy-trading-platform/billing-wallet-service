@@ -6,7 +6,7 @@ import (
 	"net"
 	"time"
 
-	billingv1 "github.com/p2p-energy-trading-platform/go-sdk/gen/gridx/billing/v1"
+	billingv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/billing/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
