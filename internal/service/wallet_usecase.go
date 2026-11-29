@@ -35,6 +35,7 @@ type DepositStore interface {
 		markTerminal *domain.DepositStatus,
 	) (postgres.DepositConfirmOutcome, error)
 	ListStalePendingDeposits(ctx context.Context, olderThan time.Time, limit int) ([]domain.Deposit, error)
+	ExpireOrphanDeposit(ctx context.Context, depositID uuid.UUID) (bool, error)
 }
 
 type WithdrawalStore interface {
