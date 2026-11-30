@@ -14,7 +14,7 @@ import (
 	"billing-wallet-service/internal/store/postgres"
 
 	"github.com/google/uuid"
-	billingv1 "github.com/p2p-energy-trading-platform/go-sdk/gen/gridx/billing/v1"
+	billingv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/billing/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -25,6 +25,9 @@ type fakeWalletUsecase struct {
 	err    error
 	userID uuid.UUID
 	calls  int
+
+	page      service.TransactionPage
+	listInput service.ListTransactionsInput
 }
 
 func (f *fakeWalletUsecase) GetWallet(_ context.Context, userID uuid.UUID) (domain.Wallet, error) {
@@ -55,6 +58,12 @@ func (f *fakeWalletUsecase) CancelWithdrawal(context.Context, uuid.UUID, uuid.UU
 
 func (f *fakeWalletUsecase) ListWithdrawals(context.Context, uuid.UUID, int) ([]domain.Withdrawal, error) {
 	return nil, nil
+}
+
+func (f *fakeWalletUsecase) ListTransactions(_ context.Context, in service.ListTransactionsInput) (service.TransactionPage, error) {
+	f.calls++
+	f.listInput = in
+	return f.page, f.err
 }
 
 func discardLogger() *slog.Logger {
@@ -169,5 +178,81 @@ func TestGetWalletMapsUsecaseErrors(t *testing.T) {
 
 	if code := status.Code(err); code != codes.Unavailable {
 		t.Errorf("code = %v, want Unavailable", code)
+	}
+}
+
+func TestListTransactionsMapsCompletedAndPendingEntries(t *testing.T) {
+	userID := uuid.New()
+	journalID := uuid.New()
+	depositID := uuid.New()
+	withdrawalID := uuid.New()
+	balance := int64(100_000)
+	at := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	usecase := &fakeWalletUsecase{page: service.TransactionPage{
+		Transactions: []domain.Transaction{
+			{EntryID: 7, JournalID: &journalID, Type: domain.JournalDeposit, Amount: 100_000,
+				BalanceAfter: &balance, Status: domain.TransactionCompleted, ReferenceID: depositID, CreatedAt: at},
+			{Type: domain.JournalWithdrawal, Amount: -25_000, Status: domain.TransactionPending,
+				ReferenceID: withdrawalID, CreatedAt: at},
+		},
+		NextPageToken: "next",
+	}}
+
+	response, err := newTestHandler(usecase).ListTransactions(contextWithUser(userID.String()), &billingv1.ListTransactionsRequest{
+		PageSize: 2, PageToken: "token", Type: "DEPOSIT",
+	})
+	if err != nil {
+		t.Fatalf("ListTransactions() unexpected error: %v", err)
+	}
+
+	want := service.ListTransactionsInput{UserID: userID, PageSize: 2, PageToken: "token", Type: "DEPOSIT"}
+	if usecase.listInput != want {
+		t.Errorf("input = %+v, want %+v", usecase.listInput, want)
+	}
+	if response.GetNextPageToken() != "next" {
+		t.Errorf("NextPageToken = %q, want next", response.GetNextPageToken())
+	}
+
+	completed, pending := response.GetTransactions()[0], response.GetTransactions()[1]
+	if completed.GetEntryId() != 7 || completed.GetJournalId() != journalID.String() ||
+		completed.GetType() != "DEPOSIT" || completed.GetAmount() != 100_000 ||
+		completed.GetBalanceAfter() != 100_000 || completed.GetReferenceId() != depositID.String() ||
+		completed.GetStatus() != billingv1.TransactionStatus_TRANSACTION_STATUS_COMPLETED ||
+		!completed.GetCreatedAt().AsTime().Equal(at) {
+		t.Errorf("completed entry = %v", completed)
+	}
+	if pending.GetEntryId() != 0 || pending.GetJournalId() != "" || pending.GetBalanceAfter() != 0 ||
+		pending.GetAmount() != -25_000 || pending.GetReferenceId() != withdrawalID.String() ||
+		pending.GetStatus() != billingv1.TransactionStatus_TRANSACTION_STATUS_PENDING {
+		t.Errorf("pending entry = %v", pending)
+	}
+}
+
+func TestListTransactionsRequiresACaller(t *testing.T) {
+	usecase := &fakeWalletUsecase{}
+
+	_, err := newTestHandler(usecase).ListTransactions(context.Background(), &billingv1.ListTransactionsRequest{})
+
+	if code := status.Code(err); code != codes.Unauthenticated {
+		t.Errorf("code = %v, want Unauthenticated", code)
+	}
+	if usecase.calls != 0 {
+		t.Error("called the use case without a caller")
+	}
+}
+
+func TestListTransactionsMapsUsecaseErrors(t *testing.T) {
+	tests := map[error]codes.Code{
+		domain.NewValidationError("type", "bad"): codes.InvalidArgument,
+		domain.ErrUnavailable:                    codes.Unavailable,
+	}
+	for err, want := range tests {
+		usecase := &fakeWalletUsecase{err: err}
+
+		_, got := newTestHandler(usecase).ListTransactions(contextWithUser(uuid.NewString()), &billingv1.ListTransactionsRequest{})
+
+		if code := status.Code(got); code != want {
+			t.Errorf("%v: code = %v, want %v", err, code, want)
+		}
 	}
 }

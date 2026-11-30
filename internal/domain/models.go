@@ -403,3 +403,39 @@ type OutboxEvent struct {
 	CreatedAt   time.Time
 	PublishedAt *time.Time
 }
+
+type TransactionStatus string
+
+const (
+	// A deposit waiting for payment, or a withdrawal not yet paid out. Neither has
+	// moved money, so it has no ledger line.
+	TransactionPending   TransactionStatus = "PENDING"
+	TransactionCompleted TransactionStatus = "COMPLETED"
+)
+
+// Transaction is one entry in a wallet's history: a ledger line, or a deposit or
+// withdrawal that is still pending.
+type Transaction struct {
+	EntryID      int64      // ledger line id; 0 while pending
+	JournalID    *uuid.UUID // nil while pending
+	Type         JournalType
+	Amount       int64  // signed: + into the wallet, - out of it
+	BalanceAfter *int64 // wallet total after the line; nil while pending
+	Status       TransactionStatus
+	ReferenceID  uuid.UUID // the deposit, withdrawal or trade
+	CreatedAt    time.Time
+	Position     TransactionPosition
+}
+
+// TransactionPosition is where an entry sits in the newest-first history. SortKey
+// orders entries created at the same instant.
+type TransactionPosition struct {
+	CreatedAt time.Time
+	SortKey   string
+}
+
+type TransactionQuery struct {
+	Type   JournalType          // empty for every type
+	Before *TransactionPosition // only entries older than this; nil from the newest
+	Limit  int
+}

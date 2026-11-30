@@ -13,7 +13,7 @@ import (
 	"billing-wallet-service/internal/worker"
 
 	"github.com/google/uuid"
-	billingv1 "github.com/p2p-energy-trading-platform/go-sdk/gen/gridx/billing/v1"
+	billingv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/billing/v1"
 )
 
 // A busy wallet must not stall the sweep, so it skips what it cannot lock at once

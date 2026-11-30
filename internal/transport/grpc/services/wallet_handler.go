@@ -11,7 +11,7 @@ import (
 	"billing-wallet-service/internal/store/postgres"
 
 	"github.com/google/uuid"
-	billingv1 "github.com/p2p-energy-trading-platform/go-sdk/gen/gridx/billing/v1"
+	billingv1 "github.com/p2p-energy-trading-platform/go-sdk/v2/gen/gridx/billing/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -29,6 +29,7 @@ type WalletUsecase interface {
 	RequestWithdrawal(ctx context.Context, userID uuid.UUID, amount int64, destination json.RawMessage) (domain.Withdrawal, error)
 	CancelWithdrawal(ctx context.Context, userID, withdrawalID uuid.UUID) (domain.Withdrawal, error)
 	ListWithdrawals(ctx context.Context, userID uuid.UUID, limit int) ([]domain.Withdrawal, error)
+	ListTransactions(ctx context.Context, in service.ListTransactionsInput) (service.TransactionPage, error)
 }
 
 type WalletHandler struct {
@@ -219,6 +220,36 @@ func (h *WalletHandler) ListWithdrawals(
 	}, nil
 }
 
+func (h *WalletHandler) ListTransactions(
+	ctx context.Context,
+	req *billingv1.ListTransactionsRequest,
+) (*billingv1.ListTransactionsResponse, error) {
+	userID, err := callerUserID(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	page, err := h.usecase.ListTransactions(ctx, service.ListTransactionsInput{
+		UserID:    userID,
+		PageSize:  int(req.GetPageSize()),
+		PageToken: req.GetPageToken(),
+		Type:      req.GetType(),
+	})
+	if err != nil {
+		return nil, toStatus(h.logger, err)
+	}
+
+	out := make([]*billingv1.TransactionItem, 0, len(page.Transactions))
+	for _, t := range page.Transactions {
+		out = append(out, transactionToProto(t))
+	}
+
+	return &billingv1.ListTransactionsResponse{
+		Transactions:  out,
+		NextPageToken: page.NextPageToken,
+	}, nil
+}
+
 func callerUserID(ctx context.Context) (uuid.UUID, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 
@@ -294,6 +325,36 @@ func depositStatusToProto(depositStatus domain.DepositStatus) billingv1.DepositS
 		return billingv1.DepositStatus_DEPOSIT_STATUS_DISPUTED
 	default:
 		return billingv1.DepositStatus_DEPOSIT_STATUS_UNSPECIFIED
+	}
+}
+
+func transactionToProto(t domain.Transaction) *billingv1.TransactionItem {
+	item := &billingv1.TransactionItem{
+		EntryId:     t.EntryID,
+		Type:        string(t.Type),
+		Amount:      t.Amount,
+		CreatedAt:   timestamppb.New(t.CreatedAt),
+		Status:      transactionStatusToProto(t.Status),
+		ReferenceId: t.ReferenceID.String(),
+	}
+	if t.JournalID != nil {
+		item.JournalId = t.JournalID.String()
+	}
+	if t.BalanceAfter != nil {
+		item.BalanceAfter = *t.BalanceAfter
+	}
+
+	return item
+}
+
+func transactionStatusToProto(s domain.TransactionStatus) billingv1.TransactionStatus {
+	switch s {
+	case domain.TransactionPending:
+		return billingv1.TransactionStatus_TRANSACTION_STATUS_PENDING
+	case domain.TransactionCompleted:
+		return billingv1.TransactionStatus_TRANSACTION_STATUS_COMPLETED
+	default:
+		return billingv1.TransactionStatus_TRANSACTION_STATUS_UNSPECIFIED
 	}
 }
 
