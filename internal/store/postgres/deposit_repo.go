@@ -295,6 +295,24 @@ func (r *DepositRepo) ConfirmDepositWebhook(
 	return outcome, err
 }
 
+// ExpireOrphanDeposit expires a pending deposit that never got a Stripe Checkout
+// session, for example because Stripe refused to create it. Nobody can pay such a
+// deposit. It reports false when the deposit has a session by now or is no longer
+// pending.
+func (r *DepositRepo) ExpireOrphanDeposit(ctx context.Context, depositID uuid.UUID) (bool, error) {
+	cmd, err := r.pool.Exec(ctx, `
+		UPDATE deposits
+		SET status = $2
+		WHERE id = $1 AND status = $3 AND provider_ref IS NULL`,
+		depositID, domain.DepositExpired, domain.DepositPending,
+	)
+	if err != nil {
+		return false, fmt.Errorf("expire orphan deposit: %w", mapError(err))
+	}
+
+	return cmd.RowsAffected() == 1, nil
+}
+
 func (r *DepositRepo) ListStalePendingDeposits(ctx context.Context, olderThan time.Time, limit int) ([]domain.Deposit, error) {
 	if limit <= 0 {
 		limit = 50
