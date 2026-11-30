@@ -210,10 +210,12 @@ func (r *DepositRepo) ConfirmDepositWebhook(
 			return fmt.Errorf("lookup user wallet account: %w", mapError(err))
 		}
 
+		// jsonb_build_object accepts any type, so Postgres cannot infer its
+		// parameters' types and they must be cast.
 		var journalID uuid.UUID
 		err = tx.QueryRow(ctx, `
 			INSERT INTO journals (type, idempotency_key, ref_type, ref_id, metadata)
-			VALUES ($1, $2, 'DEPOSIT', $3, jsonb_build_object('provider', $4, 'provider_ref', $5, 'payment_intent_id', $6, 'late_after_expiry', $7))
+			VALUES ($1, $2, 'DEPOSIT', $3, jsonb_build_object('provider', $4::text, 'provider_ref', $5::text, 'payment_intent_id', $6::text, 'late_after_expiry', $7::boolean))
 			RETURNING id`,
 			domain.JournalDeposit,
 			"deposit:"+dep.ID.String(),

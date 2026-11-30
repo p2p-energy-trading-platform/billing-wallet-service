@@ -40,7 +40,11 @@ func startServer(t *testing.T, serviceURL string) *grpc.ClientConn {
 
 	feeConfigs := postgres.NewFeeConfigRepo(pool)
 	server := transportgrpc.New("127.0.0.1:0", logger, transportgrpc.Services{
-		Wallet: grpcservices.NewWalletHandler(service.NewWalletUsecase(postgres.NewWalletRepo(pool)), logger),
+		// These tests do not exercise Stripe, so no payment provider is wired.
+		Wallet: grpcservices.NewWalletHandler(service.NewWalletUsecase(
+			postgres.NewWalletRepo(pool), postgres.NewDepositRepo(pool), postgres.NewWithdrawalRepo(pool),
+			nil, service.DepositConfig{}, logger,
+		), logger),
 		Order: grpcservices.NewOrderHandler(
 			service.NewReservationUsecase(postgres.NewReservationRepo(pool), feeConfigs),
 			service.NewSettlementUsecase(postgres.NewSettlementRepo(pool), feeConfigs),
