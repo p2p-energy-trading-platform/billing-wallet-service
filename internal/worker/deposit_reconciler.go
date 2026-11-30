@@ -111,31 +111,24 @@ func (r *DepositReconciler) Sweep(ctx context.Context) DepositSweepStats {
 
 		stats.Checked++
 
+		// No Checkout session was ever created, so Stripe has nothing to report and
+		// the deposit can't be paid. It is found by id: it has no provider_ref.
 		if dep.ProviderRef == nil || *dep.ProviderRef == "" {
-			expired := domain.DepositExpired
+			expired, err := r.store.ExpireOrphanDeposit(ctx, dep.ID)
 
-			_, err := r.store.ConfirmDepositWebhook(
-				ctx,
-				r.provider.Name(),
-				"reconcile-orphan:"+dep.ID.String(),
-				"reconcile.orphan_expired",
-				"",
-				"",
-				"",
-				0,
-				false,
-				&expired,
-			)
-
-			if err != nil {
+			switch {
+			case err != nil:
 				stats.Failed++
 				r.logger.Warn(
 					"failed to expire orphan deposit",
 					slog.String("deposit_id", dep.ID.String()),
 					slog.Any("error", err),
 				)
-			} else {
+			case expired:
 				stats.Expired++
+			default:
+				// It got a session or settled since it was listed.
+				stats.Skipped++
 			}
 
 			continue
