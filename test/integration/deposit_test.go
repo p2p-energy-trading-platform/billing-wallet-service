@@ -38,7 +38,7 @@ func (e *depositEnv) pendingDeposit(t *testing.T, userID uuid.UUID, amount int64
 	ctx := context.Background()
 
 	expiresAt := time.Now().Add(30 * time.Minute)
-	created, err := e.deposits.CreatePendingDeposits(ctx, userID, domain.Deposit{
+	created, err := e.deposits.CreatePendingDeposits(ctx, userID, uuid.NewString(), domain.Deposit{
 		ID:             uuid.New(),
 		Amount:         amount,
 		Provider:       "stripe",
