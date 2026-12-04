@@ -26,7 +26,7 @@ type WalletUsecase interface {
 	CreateDepositIntent(ctx context.Context, in service.CreateDepositInput) (service.DepositIntentResult, error)
 	ConfirmDeposit(ctx context.Context, headers http.Header, rawBody []byte) (postgres.DepositConfirmOutcome, error)
 	GetDeposit(ctx context.Context, userID, depositID uuid.UUID) (domain.Deposit, error)
-	RequestWithdrawal(ctx context.Context, userID uuid.UUID, amount int64, destination json.RawMessage) (domain.Withdrawal, error)
+	RequestWithdrawal(ctx context.Context, userID uuid.UUID, idempotencyKey string, amount int64, destination json.RawMessage) (domain.Withdrawal, error)
 	CancelWithdrawal(ctx context.Context, userID, withdrawalID uuid.UUID) (domain.Withdrawal, error)
 	ListWithdrawals(ctx context.Context, userID uuid.UUID, limit int) ([]domain.Withdrawal, error)
 	ListTransactions(ctx context.Context, in service.ListTransactionsInput) (service.TransactionPage, error)
@@ -154,7 +154,7 @@ func (h *WalletHandler) RequestWithdrawal(
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
 
-	w, err := h.usecase.RequestWithdrawal(ctx, userID, req.GetAmount(), json.RawMessage(req.GetDestinationJson()))
+	w, err := h.usecase.RequestWithdrawal(ctx, userID, req.GetIdempotencyKey(), req.GetAmount(), json.RawMessage(req.GetDestinationJson()))
 	if err != nil {
 		return nil, toStatus(h.logger, err)
 	}

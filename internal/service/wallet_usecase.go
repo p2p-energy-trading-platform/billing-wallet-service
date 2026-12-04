@@ -40,7 +40,7 @@ type DepositStore interface {
 }
 
 type WithdrawalStore interface {
-	RequestWithdrawal(ctx context.Context, userID, withdrawalID uuid.UUID, amount int64, destination json.RawMessage) (domain.Withdrawal, error)
+	RequestWithdrawal(ctx context.Context, userID, withdrawalID uuid.UUID, idempotencyKey string, amount int64, destination json.RawMessage) (domain.Withdrawal, error)
 	CancelWithdrawal(ctx context.Context, userID, withdrawalID uuid.UUID) (domain.Withdrawal, error)
 	ListWithdrawalsByUser(ctx context.Context, userID uuid.UUID, limit int) ([]domain.Withdrawal, error)
 }
@@ -251,12 +251,18 @@ func (u *WalletUsecase) GetDeposit(ctx context.Context, userID, depositID uuid.U
 	return u.dStore.GetDepositForUser(ctx, userID, depositID)
 }
 
+// RequestWithdrawal reserves the amount for a payout. A retry with the same
+// idempotency key returns the first withdrawal instead of reserving again.
 func (u *WalletUsecase) RequestWithdrawal(
 	ctx context.Context,
 	userID uuid.UUID,
+	idempotencyKey string,
 	amount int64,
 	destination json.RawMessage,
 ) (domain.Withdrawal, error) {
+	if strings.TrimSpace(idempotencyKey) == "" {
+		return domain.Withdrawal{}, domain.NewValidationError("idempotency_key", "is required")
+	}
 	if amount <= 0 {
 		return domain.Withdrawal{}, domain.NewBadAmountError("amount", "must be positive")
 	}
@@ -267,7 +273,7 @@ func (u *WalletUsecase) RequestWithdrawal(
 		return domain.Withdrawal{}, domain.NewValidationError("destination", "valid JSON destination details are required")
 	}
 
-	return u.wStore.RequestWithdrawal(ctx, userID, uuid.New(), amount, destination)
+	return u.wStore.RequestWithdrawal(ctx, userID, uuid.New(), idempotencyKey, amount, destination)
 }
 
 func (u *WalletUsecase) CancelWithdrawal(ctx context.Context, userID, withdrawalID uuid.UUID) (domain.Withdrawal, error) {

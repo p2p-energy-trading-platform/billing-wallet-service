@@ -24,14 +24,20 @@ func NewWithdrawalRepo(pool *pgxpool.Pool) *WithdrawalRepo {
 	return &WithdrawalRepo{pool: pool}
 }
 
+// RequestWithdrawal reserves the funds and creates a pending withdrawal. A retry
+// with the same idempotency key returns the first withdrawal and reserves
+// nothing; the same key with a different amount or destination is
+// ErrIdempotencyConflict.
 func (r *WithdrawalRepo) RequestWithdrawal(
 	ctx context.Context,
 	userID uuid.UUID,
 	withdrawalID uuid.UUID,
+	idempotencyKey string,
 	amount int64,
 	destination json.RawMessage,
 ) (domain.Withdrawal, error) {
 	var created domain.Withdrawal
+	var sameRequest bool
 
 	err := inTx(ctx, r.pool, func(tx pgx.Tx) error {
 		wallet, err := scanWallet(tx.QueryRow(ctx,
@@ -43,6 +49,24 @@ func (r *WithdrawalRepo) RequestWithdrawal(
 				return domain.ErrInsufficientFunds
 			}
 			return fmt.Errorf("lock wallet for withdrawal: %w", mapError(err))
+		}
+
+		// The wallet row lock serialises this user's requests, so a concurrent
+		// retry sees the first one here. Checked before the funds, which the
+		// first request has already reserved.
+		existing, err := scanWithdrawal(tx.QueryRow(ctx,
+			`SELECT `+withdrawalColumns+`, amount = $3 AND destination = $4::jsonb
+			 FROM withdrawals WHERE wallet_id = $1 AND idempotency_key = $2`,
+			wallet.ID, idempotencyKey, amount, destination,
+		), &sameRequest)
+		switch {
+		case err == nil && sameRequest:
+			created = existing
+			return nil
+		case err == nil:
+			return fmt.Errorf("withdrawal key %q: %w", idempotencyKey, domain.ErrIdempotencyConflict)
+		case !errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("find withdrawal by idempotency key: %w", mapError(err))
 		}
 
 		if err := wallet.EnsureActive(); err != nil {
@@ -78,10 +102,10 @@ func (r *WithdrawalRepo) RequestWithdrawal(
 		}
 
 		created, err = scanWithdrawal(tx.QueryRow(ctx, `
-			INSERT INTO withdrawals (id, wallet_id, hold_id, amount, destination, status)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO withdrawals (id, wallet_id, hold_id, amount, destination, status, idempotency_key)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			RETURNING `+withdrawalColumns,
-			withdrawalID, wallet.ID, holdID, amount, destination, domain.WithdrawalPending,
+			withdrawalID, wallet.ID, holdID, amount, destination, domain.WithdrawalPending, idempotencyKey,
 		))
 		if err != nil {
 			return fmt.Errorf("insert withdrawal: %w", mapError(err))
@@ -243,11 +267,13 @@ func (r *WithdrawalRepo) ListWithdrawalsByUser(ctx context.Context, userID uuid.
 	return items, rows.Err()
 }
 
-func scanWithdrawal(row pgx.Row) (domain.Withdrawal, error) {
+// scanWithdrawal reads withdrawalColumns, then any extra selected columns into extra.
+func scanWithdrawal(row pgx.Row, extra ...any) (domain.Withdrawal, error) {
 	var w domain.Withdrawal
-	err := row.Scan(
+	dest := append([]any{
 		&w.ID, &w.WalletID, &w.HoldID, &w.Amount, &w.Destination, &w.Status,
 		&w.ReviewedBy, &w.JournalID, &w.CreatedAt, &w.UpdatedAt,
-	)
+	}, extra...)
+	err := row.Scan(dest...)
 	return w, err
 }

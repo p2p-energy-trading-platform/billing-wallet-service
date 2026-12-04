@@ -48,7 +48,7 @@ func (f *fakeWalletUsecase) GetDeposit(context.Context, uuid.UUID, uuid.UUID) (d
 	return domain.Deposit{}, nil
 }
 
-func (f *fakeWalletUsecase) RequestWithdrawal(context.Context, uuid.UUID, int64, json.RawMessage) (domain.Withdrawal, error) {
+func (f *fakeWalletUsecase) RequestWithdrawal(context.Context, uuid.UUID, string, int64, json.RawMessage) (domain.Withdrawal, error) {
 	return domain.Withdrawal{}, nil
 }
 
