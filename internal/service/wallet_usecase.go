@@ -25,7 +25,7 @@ type WalletStore interface {
 }
 
 type DepositStore interface {
-	CreatePendingDeposits(ctx context.Context, userID uuid.UUID, d domain.Deposit) (domain.Deposit, error)
+	CreatePendingDeposits(ctx context.Context, userID uuid.UUID, idempotencyKey string, d domain.Deposit) (domain.Deposit, error)
 	AttachProviderRef(ctx context.Context, depositID uuid.UUID, providerRef string) (domain.Deposit, error)
 	GetDepositForUser(ctx context.Context, userID, depositID uuid.UUID) (domain.Deposit, error)
 	ConfirmDepositWebhook(
@@ -141,7 +141,8 @@ func (u *WalletUsecase) CreateDepositIntent(ctx context.Context, in CreateDeposi
 	expiresAt := time.Now().UTC().Add(u.cfg.SessionTTL)
 	depositID := uuid.New()
 
-	dep, err := u.dStore.CreatePendingDeposits(ctx, in.UserID, domain.Deposit{
+	// A retry with the same key gets the first deposit back.
+	dep, err := u.dStore.CreatePendingDeposits(ctx, in.UserID, in.IdempotencyKey, domain.Deposit{
 		ID:             depositID,
 		Amount:         in.Amount,
 		Provider:       u.provider.Name(),
@@ -153,7 +154,13 @@ func (u *WalletUsecase) CreateDepositIntent(ctx context.Context, in CreateDeposi
 	if err != nil {
 		return DepositIntentResult{}, err
 	}
+	if dep.Status != domain.DepositPending || dep.ExpiresAt == nil {
+		// A retry of a deposit that has already finished: nothing left to pay.
+		return DepositIntentResult{Deposit: dep}, nil
+	}
 
+	// Built only from the stored deposit, so a retry sends Stripe the same
+	// parameters under the same key and gets the same Checkout session back.
 	checkout, err := u.provider.CreateCheckout(ctx, stripe.CheckoutInput{
 		DepositID:      dep.ID.String(),
 		WalletID:       dep.WalletID.String(),
@@ -163,17 +170,19 @@ func (u *WalletUsecase) CreateDepositIntent(ctx context.Context, in CreateDeposi
 		ChargeAmount:   dep.ChargeAmount,
 		SuccessURL:     in.SuccessURL,
 		CancelURL:      in.CancelURL,
-		ExpiresAt:      expiresAt,
-		IdempotencyKey: "checkout:" + in.IdempotencyKey,
+		ExpiresAt:      *dep.ExpiresAt,
+		IdempotencyKey: "checkout:" + dep.ID.String(),
 	})
 	if err != nil {
 		// Deposit stays PENDING without provider_ref; reconciler expires orphan PENDING rows.
 		return DepositIntentResult{}, err
 	}
 
-	dep, err = u.dStore.AttachProviderRef(ctx, dep.ID, checkout.ProviderRef)
-	if err != nil {
-		return DepositIntentResult{}, err
+	if dep.ProviderRef == nil || *dep.ProviderRef != checkout.ProviderRef {
+		dep, err = u.dStore.AttachProviderRef(ctx, dep.ID, checkout.ProviderRef)
+		if err != nil {
+			return DepositIntentResult{}, err
+		}
 	}
 
 	return DepositIntentResult{
