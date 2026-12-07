@@ -26,10 +26,12 @@ import (
 // parameters returns the first session; the same key with different parameters
 // is an error.
 type fakeStripe struct {
-	mu       sync.Mutex
-	sessions map[string]stripeCall
-	failNext bool
-	created  int
+	mu        sync.Mutex
+	sessions  map[string]stripeCall
+	failNext  bool
+	created   int
+	cardState *fakeCards
+	webhook   stripe.WebhookEvent // what ParseWebhook returns
 }
 
 type stripeCall struct {
@@ -64,7 +66,10 @@ func (f *fakeStripe) CreateCheckout(_ context.Context, in stripe.CheckoutInput) 
 }
 
 func (f *fakeStripe) ParseWebhook(http.Header, []byte) (stripe.WebhookEvent, error) {
-	return stripe.WebhookEvent{}, errors.New("not used")
+	if f.webhook.EventID == "" {
+		return stripe.WebhookEvent{}, errors.New("no webhook set")
+	}
+	return f.webhook, nil
 }
 
 func (f *fakeStripe) GetCheckoutStatus(context.Context, string) (stripe.CheckoutStatus, error) {

@@ -30,6 +30,10 @@ type WalletUsecase interface {
 	CancelWithdrawal(ctx context.Context, userID, withdrawalID uuid.UUID) (domain.Withdrawal, error)
 	ListWithdrawals(ctx context.Context, userID uuid.UUID, limit int) ([]domain.Withdrawal, error)
 	ListTransactions(ctx context.Context, in service.ListTransactionsInput) (service.TransactionPage, error)
+	ListPaymentMethods(ctx context.Context, userID uuid.UUID) ([]service.PaymentMethod, error)
+	CreateCardSetupSession(ctx context.Context, userID uuid.UUID, successURL, cancelURL string) (string, error)
+	RemovePaymentMethod(ctx context.Context, userID uuid.UUID, paymentMethodID string) error
+	SetDefaultPaymentMethod(ctx context.Context, userID uuid.UUID, paymentMethodID string) error
 }
 
 type WalletHandler struct {
@@ -74,6 +78,8 @@ func (h *WalletHandler) CreateDepositIntent(
 		Amount:         req.GetAmount(),
 		SuccessURL:     req.GetSuccessUrl(),
 		CancelURL:      req.GetCancelUrl(),
+		// Optional: charge a saved card instead of opening Stripe Checkout.
+		PaymentMethodID: req.GetPaymentMethodId(),
 	})
 
 	if err != nil {

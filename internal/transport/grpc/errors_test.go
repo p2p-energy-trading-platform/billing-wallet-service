@@ -36,6 +36,7 @@ func TestToGRPCErrorMapsDomainErrors(t *testing.T) {
 		{err: domain.ErrHoldNotFound, wantCode: codes.NotFound, wantReason: "HOLD_NOT_FOUND"},
 		{err: domain.ErrHoldInsufficient, wantCode: codes.FailedPrecondition, wantReason: "HOLD_INSUFFICIENT_REMAINING"},
 		{err: domain.ErrIdempotencyConflict, wantCode: codes.AlreadyExists, wantReason: "IDEMPOTENCY_CONFLICT"},
+		{err: domain.ErrPaymentDeclined, wantCode: codes.FailedPrecondition, wantReason: "PAYMENT_DECLINED"},
 		{err: domain.ErrMarketOrderNeedsCollar, wantCode: codes.InvalidArgument, wantReason: "MARKET_ORDER_NEEDS_COLLAR"},
 		{err: domain.ErrPriceExceedsReservation, wantCode: codes.FailedPrecondition, wantReason: "PRICE_EXCEEDS_RESERVATION"},
 		{err: domain.ErrWebhookSignatureInvalid, wantCode: codes.InvalidArgument, wantReason: "WEBHOOK_SIGNATURE_INVALID"},
