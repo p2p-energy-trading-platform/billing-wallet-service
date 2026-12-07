@@ -26,7 +26,10 @@ func NewDepositRepo(pool *pgxpool.Pool) *DepositRepo {
 	return &DepositRepo{pool: pool}
 }
 
-func (r *DepositRepo) CreatePendingDeposits(ctx context.Context, userID uuid.UUID, d domain.Deposit) (domain.Deposit, error) {
+// CreatePendingDeposits creates a pending deposit. A retry with the same
+// idempotency key returns the first deposit instead; the same key with a
+// different amount is ErrIdempotencyConflict.
+func (r *DepositRepo) CreatePendingDeposits(ctx context.Context, userID uuid.UUID, idempotencyKey string, d domain.Deposit) (domain.Deposit, error) {
 	var created domain.Deposit
 	err := inTx(ctx, r.pool, func(tx pgx.Tx) error {
 		wallet, err := ensureWallet(ctx, tx, userID)
@@ -34,17 +37,32 @@ func (r *DepositRepo) CreatePendingDeposits(ctx context.Context, userID uuid.UUI
 			return err
 		}
 
+		// A concurrent retry waits for the first insert, then inserts nothing.
 		row := tx.QueryRow(ctx, `
 			INSERT INTO deposits (
-				id, wallet_id, amount, provider, charge_currency, charge_amount, fx_rate, status, expires_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9)
+				id, wallet_id, amount, provider, charge_currency, charge_amount, fx_rate, status, expires_at, idempotency_key
+			) VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9, $10)
+			ON CONFLICT (wallet_id, idempotency_key) DO NOTHING
 			RETURNING `+depositColumns,
-			d.ID, wallet.ID, d.Amount, d.Provider, d.ChargeCurrency, d.ChargeAmount, d.FxRate, domain.DepositPending, d.ExpiresAt,
+			d.ID, wallet.ID, d.Amount, d.Provider, d.ChargeCurrency, d.ChargeAmount, d.FxRate, domain.DepositPending, d.ExpiresAt, idempotencyKey,
 		)
-
 		created, err = scanDeposit(row)
-		if err != nil {
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("insert pending deposit: %w", mapError(err))
+		}
+
+		created, err = scanDeposit(tx.QueryRow(ctx,
+			`SELECT `+depositColumns+` FROM deposits WHERE wallet_id = $1 AND idempotency_key = $2`,
+			wallet.ID, idempotencyKey,
+		))
+		if err != nil {
+			return fmt.Errorf("find deposit by idempotency key: %w", mapError(err))
+		}
+		if created.Amount != d.Amount {
+			return fmt.Errorf("deposit key %q: %w", idempotencyKey, domain.ErrIdempotencyConflict)
 		}
 		return nil
 	})

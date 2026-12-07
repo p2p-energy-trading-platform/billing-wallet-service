@@ -28,6 +28,11 @@ type fakeWalletUsecase struct {
 
 	page      service.TransactionPage
 	listInput service.ListTransactionsInput
+
+	methods      []service.PaymentMethod
+	depositInput service.CreateDepositInput
+	setupURLs    [2]string
+	cardID       string
 }
 
 func (f *fakeWalletUsecase) GetWallet(_ context.Context, userID uuid.UUID) (domain.Wallet, error) {
@@ -36,7 +41,8 @@ func (f *fakeWalletUsecase) GetWallet(_ context.Context, userID uuid.UUID) (doma
 	return f.wallet, f.err
 }
 
-func (f *fakeWalletUsecase) CreateDepositIntent(context.Context, service.CreateDepositInput) (service.DepositIntentResult, error) {
+func (f *fakeWalletUsecase) CreateDepositIntent(_ context.Context, in service.CreateDepositInput) (service.DepositIntentResult, error) {
+	f.depositInput = in
 	return service.DepositIntentResult{}, nil
 }
 
@@ -48,7 +54,7 @@ func (f *fakeWalletUsecase) GetDeposit(context.Context, uuid.UUID, uuid.UUID) (d
 	return domain.Deposit{}, nil
 }
 
-func (f *fakeWalletUsecase) RequestWithdrawal(context.Context, uuid.UUID, int64, json.RawMessage) (domain.Withdrawal, error) {
+func (f *fakeWalletUsecase) RequestWithdrawal(context.Context, uuid.UUID, string, int64, json.RawMessage) (domain.Withdrawal, error) {
 	return domain.Withdrawal{}, nil
 }
 

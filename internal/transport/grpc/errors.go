@@ -25,6 +25,7 @@ var domainErrors = []struct {
 	{domain.ErrValidation, codes.InvalidArgument, "VALIDATION_FAILED", ""},
 	{domain.ErrMarketOrderNeedsCollar, codes.InvalidArgument, "MARKET_ORDER_NEEDS_COLLAR", ""},
 	{domain.ErrInsufficientFunds, codes.FailedPrecondition, "INSUFFICIENT_FUNDS", ""},
+	{domain.ErrPaymentDeclined, codes.FailedPrecondition, "PAYMENT_DECLINED", ""},
 	{domain.ErrWalletFrozen, codes.FailedPrecondition, "WALLET_FROZEN", ""},
 	{domain.ErrHoldInsufficient, codes.FailedPrecondition, "HOLD_INSUFFICIENT_REMAINING", ""},
 	{domain.ErrPriceExceedsReservation, codes.FailedPrecondition, "PRICE_EXCEEDS_RESERVATION", ""},

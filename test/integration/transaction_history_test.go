@@ -41,7 +41,7 @@ func newHistoryEnv(t *testing.T) *historyEnv {
 func (e *historyEnv) withdraw(t *testing.T, userID uuid.UUID, amount int64) uuid.UUID {
 	t.Helper()
 
-	w, err := e.withdrawals.RequestWithdrawal(context.Background(), userID, uuid.New(), amount,
+	w, err := e.withdrawals.RequestWithdrawal(context.Background(), userID, uuid.New(), uuid.NewString(), amount,
 		json.RawMessage(`{"bankName":"Bank of Ceylon","accountNumber":"1234567890"}`))
 	if err != nil {
 		t.Fatalf("RequestWithdrawal: %v", err)

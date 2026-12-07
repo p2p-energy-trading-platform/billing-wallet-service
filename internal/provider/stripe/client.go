@@ -26,6 +26,8 @@ type CheckoutInput struct {
 	CancelURL      string
 	ExpiresAt      time.Time
 	IdempotencyKey string
+	// The wallet's Stripe customer. Its card is saved for one-click deposits.
+	CustomerID string
 }
 
 type CheckoutResult struct {
@@ -41,6 +43,10 @@ type WebhookEvent struct {
 	PaymentStatus string
 	Currency      string
 	AmountTotal   int64
+	// For payment_intent.* events: true when billing made the PaymentIntent for a
+	// saved-card deposit. Checkout's own PaymentIntents are reported by their
+	// checkout.session.* events instead.
+	SavedCard bool
 }
 
 type CheckoutStatus struct {
@@ -56,6 +62,15 @@ type PaymentProvider interface {
 	CreateCheckout(ctx context.Context, in CheckoutInput) (CheckoutResult, error)
 	ParseWebhook(headers http.Header, body []byte) (WebhookEvent, error)
 	GetCheckoutStatus(ctx context.Context, ref string) (CheckoutStatus, error)
+
+	// Saved cards
+	CreateCustomer(ctx context.Context, walletID, userID string) (string, error)
+	ListCards(ctx context.Context, customerID string) (CardList, error)
+	CreateSetupSession(ctx context.Context, in SetupInput) (string, error)
+	PaymentMethodCustomer(ctx context.Context, paymentMethodID string) (string, error)
+	DetachPaymentMethod(ctx context.Context, paymentMethodID string) error
+	SetDefaultPaymentMethod(ctx context.Context, customerID, paymentMethodID string) error
+	ChargeSavedCard(ctx context.Context, in ChargeInput) (ChargeResult, error)
 }
 
 type Client struct {
@@ -109,6 +124,14 @@ func (c *Client) CreateCheckout(ctx context.Context, in CheckoutInput) (Checkout
 
 	if !in.ExpiresAt.IsZero() {
 		params.ExpiresAt = stripego.Int64(in.ExpiresAt.Unix())
+	}
+
+	if in.CustomerID != "" {
+		// Saves the card on the customer, so the next deposit can be one click.
+		params.Customer = stripego.String(in.CustomerID)
+		params.PaymentIntentData = &stripego.CheckoutSessionCreatePaymentIntentDataParams{
+			SetupFutureUsage: stripego.String(string(stripego.PaymentIntentSetupFutureUsageOnSession)),
+		}
 	}
 
 	if in.IdempotencyKey != "" {
@@ -171,6 +194,10 @@ func (c *Client) ParseWebhook(
 		return WebhookEvent{}, errors.New("stripe webhook has no event data")
 	}
 
+	if strings.HasPrefix(string(event.Type), "payment_intent.") {
+		return paymentIntentEvent(event)
+	}
+
 	var checkoutSession struct {
 		ID            string          `json:"id"`
 		PaymentStatus string          `json:"payment_status"`
@@ -209,6 +236,10 @@ func (c *Client) GetCheckoutStatus(
 	ctx context.Context,
 	ref string,
 ) (CheckoutStatus, error) {
+	if strings.HasPrefix(ref, "pi_") {
+		return c.paymentIntentStatus(ctx, ref)
+	}
+
 	session, err := c.stripeClient.V1CheckoutSessions.Retrieve(
 		ctx,
 		ref,
@@ -235,6 +266,35 @@ func (c *Client) GetCheckoutStatus(
 		PaymentIntent: paymentIntentID,
 		Currency:      strings.ToLower(string(session.Currency)),
 		AmountTotal:   session.AmountTotal,
+	}, nil
+}
+
+func paymentIntentEvent(event stripego.Event) (WebhookEvent, error) {
+	var intent struct {
+		ID             string            `json:"id"`
+		Status         string            `json:"status"`
+		Currency       string            `json:"currency"`
+		AmountReceived int64             `json:"amount_received"`
+		Metadata       map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(event.Data.Raw, &intent); err != nil {
+		return WebhookEvent{}, fmt.Errorf("decode Stripe payment intent: %w", err)
+	}
+
+	paymentStatus := "unpaid"
+	if intent.Status == string(stripego.PaymentIntentStatusSucceeded) {
+		paymentStatus = "paid"
+	}
+
+	return WebhookEvent{
+		EventID:       event.ID,
+		Type:          string(event.Type),
+		ProviderRef:   intent.ID,
+		PaymentIntent: intent.ID,
+		PaymentStatus: paymentStatus,
+		Currency:      strings.ToLower(intent.Currency),
+		AmountTotal:   intent.AmountReceived,
+		SavedCard:     intent.Metadata["flow"] == savedCardFlow,
 	}, nil
 }
 
