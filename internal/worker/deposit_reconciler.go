@@ -23,6 +23,7 @@ type DepositReconciler struct {
 	staleAfter time.Duration
 	batchSize  int
 	logger     *slog.Logger
+	metrics    Metrics
 }
 
 type DepositSweepStats struct {
@@ -64,15 +65,27 @@ func NewDepositReconciler(
 		staleAfter: staleAfter,
 		batchSize:  batchSize,
 		logger:     logger,
+		metrics:    nopMetrics{},
 	}
 }
+
+// SetMetrics is optional, so existing callers and tests keep working.
+func (r *DepositReconciler) SetMetrics(m Metrics) { r.metrics = m }
 
 func (r *DepositReconciler) Run(ctx context.Context) {
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
 
 	for {
-		r.Sweep(ctx)
+		started := time.Now()
+		stats := r.Sweep(ctx)
+		if ctx.Err() == nil { // a sweep cut short by shutdown is not a failure
+			r.metrics.ObserveSweep("deposit", stats.Failed == 0, time.Since(started))
+			r.metrics.AddSweepItems("deposit", "paid", stats.Paid)
+			r.metrics.AddSweepItems("deposit", "expired", stats.Expired)
+			r.metrics.AddSweepItems("deposit", "skipped", stats.Skipped)
+			r.metrics.AddSweepItems("deposit", "failed", stats.Failed)
+		}
 
 		select {
 		case <-ctx.Done():
