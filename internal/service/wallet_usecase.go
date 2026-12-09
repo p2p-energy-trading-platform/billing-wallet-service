@@ -74,6 +74,7 @@ type WalletUsecase struct {
 	provider stripe.PaymentProvider
 	cfg      DepositConfig
 	logger   *slog.Logger
+	metrics  Metrics
 }
 
 func NewWalletUsecase(
@@ -103,8 +104,12 @@ func NewWalletUsecase(
 		provider: provider,
 		cfg:      cfg,
 		logger:   logger,
+		metrics:  NopMetrics{},
 	}
 }
+
+// SetMetrics is optional, so existing constructor calls and tests keep working.
+func (u *WalletUsecase) SetMetrics(m Metrics) { u.metrics = m }
 
 // GetWallet returns the user's wallet. Wallets are created lazily on first use.
 func (u *WalletUsecase) GetWallet(ctx context.Context, userID uuid.UUID) (domain.Wallet, error) {
@@ -185,6 +190,7 @@ func (u *WalletUsecase) CreateDepositIntent(ctx context.Context, in CreateDeposi
 func (u *WalletUsecase) ConfirmDeposit(ctx context.Context, headers http.Header, rawBody []byte) (postgres.DepositConfirmOutcome, error) {
 	evt, err := u.provider.ParseWebhook(headers, rawBody)
 	if err != nil {
+		u.metrics.ObserveDepositWebhook(webhookErrorResult(err))
 		return postgres.DepositConfirmOutcome{}, err
 	}
 
@@ -195,6 +201,7 @@ func (u *WalletUsecase) ConfirmDeposit(ctx context.Context, headers http.Header,
 	case "checkout.session.completed":
 		if evt.PaymentStatus != "paid" {
 			// Async payment method still pending; wait for async_payment_succeeded/failed.
+			u.metrics.ObserveDepositWebhook("pending")
 			return postgres.DepositConfirmOutcome{}, nil
 		}
 		isPaid = true
@@ -208,6 +215,7 @@ func (u *WalletUsecase) ConfirmDeposit(ctx context.Context, headers http.Header,
 		markTerminal = &st
 	default:
 		// Ignore unknown event types so Stripe stops retrying.
+		u.metrics.ObserveDepositWebhook("ignored")
 		return postgres.DepositConfirmOutcome{}, nil
 	}
 
@@ -224,8 +232,11 @@ func (u *WalletUsecase) ConfirmDeposit(ctx context.Context, headers http.Header,
 		markTerminal,
 	)
 	if err != nil {
+		u.metrics.ObserveDepositWebhook(webhookErrorResult(err))
 		return postgres.DepositConfirmOutcome{}, err
 	}
+
+	u.metrics.ObserveDepositWebhook(depositWebhookResult(outcome, isPaid, markTerminal))
 
 	if outcome.AmountMismatch {
 		u.logger.Error("stripe deposit paid amount or currency mismatch; manual review required",

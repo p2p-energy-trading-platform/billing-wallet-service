@@ -15,17 +15,23 @@ type SettlementStore interface {
 }
 
 type SettlementUsecase struct {
-	store SettlementStore
-	fees  FeeRates
+	store   SettlementStore
+	fees    FeeRates
+	metrics Metrics
 }
 
 func NewSettlementUsecase(store SettlementStore, fees FeeRates) *SettlementUsecase {
-	return &SettlementUsecase{store: store, fees: fees}
+	return &SettlementUsecase{store: store, fees: fees, metrics: NopMetrics{}}
 }
+
+// SetMetrics is optional, so existing constructor calls and tests keep working.
+func (u *SettlementUsecase) SetMetrics(m Metrics) { u.metrics = m }
 
 // SettleTrade settles one matched trade. The seller pays the fee rate in effect when
 // the trade executed. The buyer pays the rate locked in their hold.
-func (u *SettlementUsecase) SettleTrade(ctx context.Context, request domain.SettleRequest) (domain.SettlementResult, error) {
+func (u *SettlementUsecase) SettleTrade(ctx context.Context, request domain.SettleRequest) (result domain.SettlementResult, err error) {
+	defer func() { u.metrics.ObserveSettlement(settlementResult(result, err)) }()
+
 	if err := request.Validate(time.Now()); err != nil {
 		return domain.SettlementResult{}, err
 	}
