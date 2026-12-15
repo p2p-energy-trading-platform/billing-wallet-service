@@ -6,11 +6,11 @@ import (
 )
 
 const (
-	// RoundingBufferUnits is reserved on top of an order's value and fee, because
-	// rounding per fill can add up to more than rounding the order as a whole. It
-	// allows for 50 fills at 1 unit each, and the unused part is released when the
-	// order completes.
+	// RoundingBufferUnits is the minimum rounding allowance on an order hold.
 	RoundingBufferUnits int64 = 50
+
+	// OMS accepts orders in 100 Wh increments, so matches can fill one step at a time.
+	orderQuantityStepWh int64 = 100
 
 	// UnitsPerCredit is the number of minor units in one credit (1 credit = 1 LKR).
 	UnitsPerCredit int64 = 100
@@ -58,8 +58,8 @@ func Fee(value int64, bps int32) (int64, error) {
 	return fee, nil
 }
 
-// ReservationAmount returns what a buy order must lock: its value at the maximum
-// price, the buyer's fee on that value, and the rounding buffer.
+// ReservationAmount locks the combined energy and grid cap, the buyer fee on
+// that upper bound, and a buffer for rounding each fill independently.
 func ReservationAmount(qtyWh, maxPricePerKwh int64, buyerFeeBps int32) (int64, error) {
 	value, err := TradeValue(qtyWh, maxPricePerKwh)
 	if err != nil {
@@ -71,11 +71,17 @@ func ReservationAmount(qtyWh, maxPricePerKwh int64, buyerFeeBps int32) (int64, e
 		return 0, err
 	}
 
-	if fee > math.MaxInt64-value || RoundingBufferUnits > math.MaxInt64-value-fee {
+	// For n fills, rounding the combined value and the fee separately can each
+	// add floor(n/2) units over order-level rounding. The extra rounded energy
+	// can also incur up to 20% in buyer fees, so ceil(1.1*n) covers all three.
+	// Divide first so even MaxInt64 Wh leaves room for the buffer arithmetic.
+	fills := 1 + (qtyWh-1)/orderQuantityStepWh
+	buffer := max(RoundingBufferUnits, fills+(fills+9)/10)
+	if fee > math.MaxInt64-value || buffer > math.MaxInt64-value-fee {
 		return 0, NewBadAmountError("reservation", "exceeds the maximum representable amount")
 	}
 
-	return value + fee + RoundingBufferUnits, nil
+	return value + fee + buffer, nil
 }
 
 // mulDivRoundHalfUp computes round_half_up(a * b / divisor) using a 128-bit

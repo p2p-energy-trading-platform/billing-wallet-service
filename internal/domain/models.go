@@ -88,7 +88,7 @@ type Hold struct {
 	RefID            uuid.UUID // order_id or withdrawal_id
 	OrderType        *OrderType
 	QtyWh            *int64
-	MaxPricePerKwh   *int64 // limit price, or price collar for market orders
+	MaxPricePerKwh   *int64 // energy plus grid cap, before the buyer platform fee
 	BuyerFeeBps      *int32 // buyer rate locked when the hold was created
 	BuyerFeeConfigID *uuid.UUID
 	AmountTotal      int64
@@ -165,7 +165,7 @@ type ReserveRequest struct {
 	OrderID        uuid.UUID
 	OrderType      OrderType
 	QtyWh          int64
-	MaxPricePerKwh int64 // limit price, or price collar for market orders
+	MaxPricePerKwh int64 // energy plus grid cap, before the buyer platform fee
 	ExpiresAt      *time.Time
 }
 
@@ -221,6 +221,7 @@ type LedgerAccountType string
 const (
 	AccountUserWallet      LedgerAccountType = "USER_WALLET"
 	AccountPlatformRevenue LedgerAccountType = "PLATFORM_REVENUE"
+	AccountGridFeeClearing LedgerAccountType = "GRID_FEE_CLEARING"
 	AccountPaymentClearing LedgerAccountType = "PAYMENT_CLEARING"
 )
 
@@ -290,6 +291,8 @@ type TradeSettlement struct {
 	SellOrderID       uuid.UUID
 	QtyWh             int64
 	PricePerKwh       int64
+	GridFeePerKwh     int64
+	GridFeeAmount     int64
 	TradeValue        int64
 	BuyerFee          int64
 	SellerFee         int64
