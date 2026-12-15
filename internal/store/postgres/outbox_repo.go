@@ -55,6 +55,8 @@ type tradeSettledEvent struct {
 	SellerUserID   string    `json:"seller_user_id"`
 	QtyWh          int64     `json:"qty_wh"`
 	PricePerKwh    int64     `json:"price_per_kwh"`
+	GridFeePerKwh  int64     `json:"grid_fee_per_kwh"`
+	GridFeeAmount  int64     `json:"grid_fee_amount"`
 	TradeValue     int64     `json:"trade_value"`
 	BuyerFee       int64     `json:"buyer_fee"`
 	SellerFee      int64     `json:"seller_fee"`
