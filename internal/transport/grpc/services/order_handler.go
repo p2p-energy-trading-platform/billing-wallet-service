@@ -114,6 +114,7 @@ func (h *OrderHandler) SettleTrade(ctx context.Context, request *billingv1.Settl
 		SellerUserID:  sellerUserID,
 		QtyWh:         request.GetQtyWh(),
 		PricePerKwh:   request.GetPricePerKwh(),
+		GridFeePerKwh: request.GetGridFeePerKwh(),
 		BuyOrderFinal: request.GetBuyOrderFinal(),
 		ExecutedAt:    request.GetExecutedAt().AsTime(),
 	})
@@ -124,6 +125,7 @@ func (h *OrderHandler) SettleTrade(ctx context.Context, request *billingv1.Settl
 	return &billingv1.SettleTradeResponse{
 		SettlementId:           result.SettlementID.String(),
 		TradeValue:             result.TradeValue,
+		GridFeeAmount:          result.GridFeeAmount,
 		BuyerFee:               result.BuyerFee,
 		SellerFee:              result.SellerFee,
 		BuyerReleasedRemainder: result.BuyerReleasedRemainder,
