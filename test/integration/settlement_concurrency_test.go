@@ -45,7 +45,8 @@ func TestConcurrentRetriesOfOneTradeSettleOnce(t *testing.T) {
 	env := newReservationEnv(t)
 	buyer, order := env.buyOrder(t, 10_000)
 	seller := env.fund(t, 0)
-	request := fill(buyer, seller, order, 1000, testPrice, true)
+	request := fill(buyer, seller, order, 1000, testPrice-400, true)
+	request.GridFeePerKwh = 400
 
 	const callers = 20
 	ids := make([]string, callers)
@@ -59,6 +60,9 @@ func TestConcurrentRetriesOfOneTradeSettleOnce(t *testing.T) {
 				return
 			}
 			ids[i] = response.GetSettlementId()
+			if response.GetGridFeeAmount() != 400 {
+				t.Errorf("caller %d got grid fee %d, want 400", i, response.GetGridFeeAmount())
+			}
 			if !response.GetAlreadySettled() {
 				fresh.Add(1)
 			}
@@ -74,7 +78,10 @@ func TestConcurrentRetriesOfOneTradeSettleOnce(t *testing.T) {
 			t.Errorf("caller %d got settlement %q, caller 0 got %q", i, ids[i], ids[0])
 		}
 	}
-	env.assertBalances(t, seller, 4504, 0)
+	env.assertBalances(t, seller, 4108, 0)
+	if grid := env.systemBalance(t, "GRID_FEE_CLEARING"); grid != 400 {
+		t.Errorf("grid clearing = %d, want 400", grid)
+	}
 	env.assertBooksBalance(t, 10_000)
 }
 

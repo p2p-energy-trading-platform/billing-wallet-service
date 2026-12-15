@@ -261,7 +261,7 @@ func TestSeedData(t *testing.T) {
 	ctx := context.Background()
 	db := migratedDB(t)
 
-	for _, accountType := range []string{"PLATFORM_REVENUE", "PAYMENT_CLEARING"} {
+	for _, accountType := range []string{"PLATFORM_REVENUE", "PAYMENT_CLEARING", "GRID_FEE_CLEARING"} {
 		var count int
 		err := db.QueryRowContext(ctx,
 			`SELECT count(*) FROM ledger_accounts WHERE type = $1 AND wallet_id IS NULL`, accountType).Scan(&count)

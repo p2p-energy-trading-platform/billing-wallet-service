@@ -60,23 +60,22 @@ func (e *reservationEnv) count(t *testing.T, query string, args ...any) int {
 	return n
 }
 
-func (e *reservationEnv) platformRevenue(t *testing.T) int64 {
+func (e *reservationEnv) systemBalance(t *testing.T, accountType string) int64 {
 	t.Helper()
 
-	var revenue int64
+	var balance int64
 	err := e.db.QueryRowContext(context.Background(),
 		`SELECT COALESCE(SUM(l.amount), 0) FROM ledger_lines l
-		 JOIN ledger_accounts a ON a.id = l.account_id WHERE a.type = 'PLATFORM_REVENUE'`).Scan(&revenue)
+		 JOIN ledger_accounts a ON a.id = l.account_id WHERE a.type = $1`, accountType).Scan(&balance)
 	if err != nil {
-		t.Fatalf("read platform revenue: %v", err)
+		t.Fatalf("read %s balance: %v", accountType, err)
 	}
 
-	return revenue
+	return balance
 }
 
-// assertBooksBalance checks that every journal sums to zero, and that credits are
-// conserved: what the wallets hold plus what the platform earned equals what was
-// funded.
+// assertBooksBalance checks that all journals balance and all funded credits
+// remain in wallets, platform revenue or grid fee clearing.
 func (e *reservationEnv) assertBooksBalance(t *testing.T, funded int64) {
 	t.Helper()
 
@@ -88,7 +87,9 @@ func (e *reservationEnv) assertBooksBalance(t *testing.T, funded int64) {
 	if err := e.db.QueryRowContext(context.Background(), `SELECT COALESCE(SUM(available + reserved), 0) FROM wallets`).Scan(&inWallets); err != nil {
 		t.Fatalf("sum wallets: %v", err)
 	}
-	if revenue := e.platformRevenue(t); inWallets+revenue != funded {
-		t.Errorf("wallets %d + revenue %d = %d, want %d funded", inWallets, revenue, inWallets+revenue, funded)
+	revenue := e.systemBalance(t, "PLATFORM_REVENUE")
+	grid := e.systemBalance(t, "GRID_FEE_CLEARING")
+	if inWallets+revenue+grid != funded {
+		t.Errorf("wallets %d + revenue %d + grid %d, want %d funded", inWallets, revenue, grid, funded)
 	}
 }
