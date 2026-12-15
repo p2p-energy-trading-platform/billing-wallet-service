@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,7 +28,8 @@ type SettleRequest struct {
 	BuyerUserID   uuid.UUID
 	SellerUserID  uuid.UUID
 	QtyWh         int64
-	PricePerKwh   int64 // execution price
+	PricePerKwh   int64 // seller's energy price, excluding the grid fee
+	GridFeePerKwh int64 // grid rate applied at execution
 	BuyOrderFinal bool  // the buy order's last fill: return what is left of its hold
 	ExecutedAt    time.Time
 }
@@ -50,8 +52,8 @@ func (r SettleRequest) Validate(now time.Time) error {
 	if r.QtyWh <= 0 {
 		return NewBadAmountError("qty_wh", "must be positive")
 	}
-	if r.PricePerKwh <= 0 {
-		return NewBadAmountError("price_per_kwh", "must be positive")
+	if err := r.validateRates(); err != nil {
+		return err
 	}
 	if r.ExecutedAt.IsZero() {
 		return NewValidationError("executed_at", "is required")
@@ -60,6 +62,16 @@ func (r SettleRequest) Validate(now time.Time) error {
 		return NewValidationError("executed_at", "must not be in the future")
 	}
 
+	return nil
+}
+
+func (r SettleRequest) validateRates() error {
+	if r.PricePerKwh <= 0 {
+		return NewBadAmountError("price_per_kwh", "must be positive")
+	}
+	if r.GridFeePerKwh < 0 {
+		return NewBadAmountError("grid_fee_per_kwh", "must not be negative")
+	}
 	return nil
 }
 
@@ -77,7 +89,11 @@ func (h Hold) PlanSettlement(request SettleRequest, sellerFeeBps int32) (Settlem
 	if h.Kind != HoldKindOrder || h.Status != HoldActive || h.MaxPricePerKwh == nil || h.BuyerFeeBps == nil {
 		return SettlementPlan{}, ErrHoldNotFound
 	}
-	if request.PricePerKwh > *h.MaxPricePerKwh {
+	if err := request.validateRates(); err != nil {
+		return SettlementPlan{}, err
+	}
+	// Compare before adding so even an unrepresentable sum fails the cap.
+	if request.PricePerKwh > *h.MaxPricePerKwh || request.GridFeePerKwh > *h.MaxPricePerKwh-request.PricePerKwh {
 		return SettlementPlan{}, ErrPriceExceedsReservation
 	}
 
@@ -93,6 +109,19 @@ func (h Hold) PlanSettlement(request SettleRequest, sellerFeeBps int32) (Settlem
 	split, err := SplitFees(value, *h.BuyerFeeBps, sellerFeeBps)
 	if err != nil {
 		return SettlementPlan{}, err
+	}
+	if request.GridFeePerKwh > 0 {
+		// Assign the rounding difference to clearing. Independently rounding
+		// the grid charge could put the combined charge over the buyer's cap.
+		combined, err := TradeValue(request.QtyWh, request.PricePerKwh+request.GridFeePerKwh)
+		if err != nil {
+			return SettlementPlan{}, err
+		}
+		if split.BuyerFee > math.MaxInt64-combined {
+			return SettlementPlan{}, NewBadAmountError("buyer_debit", "exceeds the maximum representable amount")
+		}
+		split.GridFeeAmount = combined - value
+		split.BuyerDebit = combined + split.BuyerFee
 	}
 
 	remaining := h.Remaining()
@@ -112,13 +141,13 @@ func (h Hold) PlanSettlement(request SettleRequest, sellerFeeBps int32) (Settlem
 	return plan, nil
 }
 
-// SettlementLines are the journal lines for one fill. A line is left out when its
-// amount is zero, which happens to the platform's line when both fees round to zero.
-func SettlementLines(buyerAccount, sellerAccount, revenueAccount uuid.UUID, split FeeSplit) []LedgerLine {
+// SettlementLines omits any platform or grid credit that rounds to zero.
+func SettlementLines(buyerAccount, sellerAccount, revenueAccount, gridAccount uuid.UUID, split FeeSplit) []LedgerLine {
 	lines := []LedgerLine{
 		{AccountID: buyerAccount, Amount: -split.BuyerDebit},
 		{AccountID: sellerAccount, Amount: split.SellerCredit},
 		{AccountID: revenueAccount, Amount: split.PlatformCredit},
+		{AccountID: gridAccount, Amount: split.GridFeeAmount},
 	}
 
 	kept := lines[:0]
@@ -142,7 +171,8 @@ func (s TradeSettlement) MatchesRequest(request SettleRequest, buyOrderFinal boo
 		s.BuyOrderID == request.BuyOrderID &&
 		s.SellOrderID == request.SellOrderID &&
 		s.QtyWh == request.QtyWh &&
-		s.PricePerKwh == request.PricePerKwh
+		s.PricePerKwh == request.PricePerKwh &&
+		s.GridFeePerKwh == request.GridFeePerKwh
 }
 
 // SettlementResult is what SettleTrade returns. A replay returns the original
@@ -150,6 +180,7 @@ func (s TradeSettlement) MatchesRequest(request SettleRequest, buyOrderFinal boo
 type SettlementResult struct {
 	SettlementID           uuid.UUID // the settlement's journal
 	TradeValue             int64
+	GridFeeAmount          int64
 	BuyerFee               int64
 	SellerFee              int64
 	BuyerReleasedRemainder int64
