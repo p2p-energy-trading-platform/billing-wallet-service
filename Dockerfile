@@ -1,5 +1,5 @@
 # Must satisfy the "go" directive in go.mod (currently 1.27).
-ARG GO_VERSION=1.27.2
+ARG GO_VERSION=1.27.5
 
 FROM golang:${GO_VERSION}-alpine AS builder
 
