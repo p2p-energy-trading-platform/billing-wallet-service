@@ -45,12 +45,18 @@ type WithdrawalStore interface {
 	ListWithdrawalsByUser(ctx context.Context, userID uuid.UUID, limit int) ([]domain.Withdrawal, error)
 }
 
+// DefaultSessionTTL is how long a deposit can be paid. Stripe refuses a session
+// with less than 30 minutes left, and a retry must send the expiry that was stored
+// with the deposit. The extra time covers our own database writes and any retry
+// made before the deposit reconciler expires a deposit that has no session.
+const DefaultSessionTTL = time.Hour
+
 type DepositConfig struct {
 	ChargeCurrency   string        // "lkr" or "usd"
 	CreditsPerUSD    int64         // used only when ChargeCurrency == "usd" (e.g., 300 credits per 1 USD)
 	MinDepositAmount int64         // minor units
 	MaxDepositAmount int64         // minor units
-	SessionTTL       time.Duration // e.g., 30 * time.Minute
+	SessionTTL       time.Duration // DefaultSessionTTL when not set
 	MinWithdrawal    int64         // minor units
 }
 
@@ -89,7 +95,7 @@ func NewWalletUsecase(
 	}
 
 	if cfg.SessionTTL <= 0 {
-		cfg.SessionTTL = 30 * time.Minute
+		cfg.SessionTTL = DefaultSessionTTL
 	}
 
 	if logger == nil {
