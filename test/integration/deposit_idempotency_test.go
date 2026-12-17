@@ -18,13 +18,14 @@ import (
 	"billing-wallet-service/internal/provider/stripe"
 	"billing-wallet-service/internal/service"
 	"billing-wallet-service/internal/store/postgres"
+	"billing-wallet-service/internal/worker"
 
 	"github.com/google/uuid"
 )
 
 // fakeStripe follows Stripe's idempotency rule: the same key with the same
 // parameters returns the first session; the same key with different parameters
-// is an error.
+// is an error. A new session must last at least 30 minutes, as Stripe documents.
 type fakeStripe struct {
 	mu        sync.Mutex
 	sessions  map[string]stripeCall
@@ -56,6 +57,9 @@ func (f *fakeStripe) CreateCheckout(_ context.Context, in stripe.CheckoutInput) 
 			return stripe.CheckoutResult{}, fmt.Errorf("%w: keys for idempotent requests can only be used with the same parameters", domain.ErrUnavailable)
 		}
 		return previous.result, nil
+	}
+	if time.Until(in.ExpiresAt) < 30*time.Minute {
+		return stripe.CheckoutResult{}, fmt.Errorf("%w: expires_at must be at least 30 minutes from Checkout Session creation", domain.ErrUnavailable)
 	}
 
 	f.created++
@@ -95,7 +99,7 @@ func newDepositIntentEnv(t *testing.T) *depositIntentEnv {
 	fake := &fakeStripe{sessions: map[string]stripeCall{}}
 	usecase := service.NewWalletUsecase(
 		postgres.NewWalletRepo(pool), postgres.NewDepositRepo(pool), postgres.NewWithdrawalRepo(pool),
-		fake, service.DepositConfig{ChargeCurrency: "lkr", SessionTTL: 30 * time.Minute},
+		fake, service.DepositConfig{ChargeCurrency: "lkr", SessionTTL: service.DefaultSessionTTL},
 		slog.New(slog.NewTextHandler(io.Discard, nil)),
 	)
 
@@ -163,6 +167,35 @@ func TestDepositRetryAfterAFailedCheckoutReusesTheDeposit(t *testing.T) {
 	}
 	if n := e.depositCount(t, user); n != 1 {
 		t.Fatalf("%d deposits, want 1 (no orphan left by the failed attempt)", n)
+	}
+}
+
+// The stored expiry never changes, so it must leave Stripe's 30 minutes for as
+// long as a deposit without a session can be retried: until the reconciler
+// expires it.
+func TestDepositRetryJustBeforeTheReconcilerExpiresItStillGetsACheckout(t *testing.T) {
+	e := newDepositIntentEnv(t)
+	user := uuid.New()
+
+	e.stripe.failNext = true
+	if _, err := e.createIntent(user, "deposit-key-late", 5_000); err == nil {
+		t.Fatal("first request succeeded although Stripe failed")
+	}
+	age := worker.DefaultDepositStaleAfter + worker.DefaultDepositInterval
+	exec(t, e.db, `
+		UPDATE deposits SET created_at = created_at - $1::interval, expires_at = expires_at - $1::interval
+		WHERE idempotency_key = 'deposit-key-late'`, age.String())
+
+	retry, err := e.createIntent(user, "deposit-key-late", 5_000)
+	if err != nil {
+		t.Fatalf("retry after %s: %v", age, err)
+	}
+
+	if retry.CheckoutURL == "" || retry.Deposit.ProviderRef == nil {
+		t.Fatalf("retry = %+v, want a checkout session", retry)
+	}
+	if n := e.depositCount(t, user); n != 1 {
+		t.Fatalf("%d deposits, want 1", n)
 	}
 }
 

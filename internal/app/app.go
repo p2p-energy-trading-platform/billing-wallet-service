@@ -41,7 +41,7 @@ func New(cfg *config.Config, logger *slog.Logger, dbPool *pgxpool.Pool, redisCli
 		CreditsPerUSD:    cfg.CreditsPerUSD,
 		MinDepositAmount: 1000,
 		MaxDepositAmount: 1000000000,
-		SessionTTL:       30 * time.Minute,
+		SessionTTL:       service.DefaultSessionTTL,
 		MinWithdrawal:    1000,
 	}
 
