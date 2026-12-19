@@ -22,7 +22,7 @@ func (e *depositEnv) orphanDeposit(t *testing.T, userID uuid.UUID) domain.Deposi
 	t.Helper()
 
 	expiresAt := time.Now().Add(30 * time.Minute)
-	created, err := e.deposits.CreatePendingDeposits(context.Background(), userID, domain.Deposit{
+	created, err := e.deposits.CreatePendingDeposits(context.Background(), userID, uuid.NewString(), domain.Deposit{
 		ID:             uuid.New(),
 		Amount:         10_000,
 		Provider:       "stripe",
