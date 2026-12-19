@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 )
@@ -76,3 +77,34 @@ func (m *MockProvider) GetCheckoutStatus(
 }
 
 var _ PaymentProvider = (*MockProvider)(nil)
+
+var errMockCards = errors.New("mock provider: saved cards are not simulated")
+
+// Saved cards are not simulated by the mock: card operations are unavailable.
+func (m *MockProvider) CreateCustomer(context.Context, string, string) (string, error) {
+	return "", errMockCards
+}
+
+func (m *MockProvider) ListCards(context.Context, string) (CardList, error) {
+	return CardList{}, errMockCards
+}
+
+func (m *MockProvider) CreateSetupSession(context.Context, SetupInput) (string, error) {
+	return "", errMockCards
+}
+
+func (m *MockProvider) PaymentMethodCustomer(context.Context, string) (string, error) {
+	return "", errMockCards
+}
+
+func (m *MockProvider) DetachPaymentMethod(context.Context, string) error {
+	return errMockCards
+}
+
+func (m *MockProvider) SetDefaultPaymentMethod(context.Context, string, string) error {
+	return errMockCards
+}
+
+func (m *MockProvider) ChargeSavedCard(context.Context, ChargeInput) (ChargeResult, error) {
+	return ChargeResult{}, errMockCards
+}

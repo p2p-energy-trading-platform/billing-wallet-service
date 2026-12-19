@@ -108,3 +108,11 @@ func TestGetWalletReturnsCreateFailure(t *testing.T) {
 		t.Fatalf("GetWallet() error = %v, want ErrUnavailable", err)
 	}
 }
+
+func (f *fakeWalletStore) StripeCustomer(context.Context, uuid.UUID) (uuid.UUID, string, error) {
+	return uuid.Nil, "", nil
+}
+
+func (f *fakeWalletStore) SetStripeCustomer(_ context.Context, _ uuid.UUID, customerID string) (string, error) {
+	return customerID, nil
+}
