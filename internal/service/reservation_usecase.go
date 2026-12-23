@@ -18,17 +18,23 @@ type ReservationStore interface {
 }
 
 type ReservationUsecase struct {
-	store ReservationStore
-	fees  FeeRates
+	store   ReservationStore
+	fees    FeeRates
+	metrics Metrics
 }
 
 func NewReservationUsecase(store ReservationStore, fees FeeRates) *ReservationUsecase {
-	return &ReservationUsecase{store: store, fees: fees}
+	return &ReservationUsecase{store: store, fees: fees, metrics: NopMetrics{}}
 }
+
+// SetMetrics is optional, so existing constructor calls and tests keep working.
+func (u *ReservationUsecase) SetMetrics(m Metrics) { u.metrics = m }
 
 // ReserveCredits locks what a buy order could cost at its maximum price. Billing
 // computes this itself so OMS cannot drift from billing's rounding rules.
-func (u *ReservationUsecase) ReserveCredits(ctx context.Context, request domain.ReserveRequest) (domain.Reservation, error) {
+func (u *ReservationUsecase) ReserveCredits(ctx context.Context, request domain.ReserveRequest) (reservation domain.Reservation, err error) {
+	defer func() { u.metrics.ObserveReservation(reservationResult(err)) }()
+
 	now := time.Now()
 
 	if err := request.Validate(now); err != nil {

@@ -18,6 +18,17 @@ type HoldStore interface {
 	ExpireHold(ctx context.Context, orderID uuid.UUID, now time.Time) (domain.HoldExpiry, error)
 }
 
+// Metrics is what the sweepers report. observability.Metrics satisfies it.
+type Metrics interface {
+	ObserveSweep(worker string, ok bool, took time.Duration)
+	AddSweepItems(worker, outcome string, n int)
+}
+
+type nopMetrics struct{}
+
+func (nopMetrics) ObserveSweep(string, bool, time.Duration) {}
+func (nopMetrics) AddSweepItems(string, string, int)        {}
+
 // SweepStats summarises one sweep.
 type SweepStats struct {
 	Expired  int
@@ -33,11 +44,15 @@ type Reconciler struct {
 	interval  time.Duration
 	batchSize int
 	logger    *slog.Logger
+	metrics   Metrics
 }
 
 func NewReconciler(store HoldStore, interval time.Duration, batchSize int, logger *slog.Logger) *Reconciler {
-	return &Reconciler{store: store, interval: interval, batchSize: batchSize, logger: logger}
+	return &Reconciler{store: store, interval: interval, batchSize: batchSize, logger: logger, metrics: nopMetrics{}}
 }
+
+// SetMetrics is optional, so existing callers and tests keep working.
+func (r *Reconciler) SetMetrics(m Metrics) { r.metrics = m }
 
 // Run sweeps immediately and then on every interval until ctx is cancelled.
 func (r *Reconciler) Run(ctx context.Context) {
@@ -45,7 +60,14 @@ func (r *Reconciler) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	for {
-		r.SweepExpiredHolds(ctx)
+		started := time.Now()
+		stats := r.SweepExpiredHolds(ctx)
+		if ctx.Err() == nil { // a sweep cut short by shutdown is not a failure
+			r.metrics.ObserveSweep("hold", stats.Failed == 0, time.Since(started))
+			r.metrics.AddSweepItems("hold", "expired", stats.Expired)
+			r.metrics.AddSweepItems("hold", "skipped", stats.Skipped)
+			r.metrics.AddSweepItems("hold", "failed", stats.Failed)
+		}
 
 		select {
 		case <-ctx.Done():

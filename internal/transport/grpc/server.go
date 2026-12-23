@@ -16,9 +16,10 @@ const gracefulStopTimeout = 5 * time.Second
 
 // Services holds the handlers this server registers next to the health service.
 type Services struct {
-	Wallet billingv1.WalletServiceServer
-	Order  billingv1.OrderBillingServiceServer
-	Admin  billingv1.AdminBillingServiceServer
+	Wallet  billingv1.WalletServiceServer
+	Order   billingv1.OrderBillingServiceServer
+	Admin   billingv1.AdminBillingServiceServer
+	Metrics RequestMetrics // optional
 }
 
 type Server struct {
@@ -29,13 +30,18 @@ type Server struct {
 }
 
 func New(address string, logger *slog.Logger, services Services) *Server {
+	interceptors := []grpc.UnaryServerInterceptor{
+		UnaryServerRecovery(logger),
+		UnaryServerLogger(logger),
+	}
+	if services.Metrics != nil {
+		interceptors = append([]grpc.UnaryServerInterceptor{UnaryServerMetrics(services.Metrics)}, interceptors...)
+	}
+
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(4<<20),
 		grpc.MaxSendMsgSize(4<<20),
-		grpc.ChainUnaryInterceptor(
-			UnaryServerRecovery(logger),
-			UnaryServerLogger(logger),
-		),
+		grpc.ChainUnaryInterceptor(interceptors...),
 	)
 
 	healthServer := health.NewServer()
