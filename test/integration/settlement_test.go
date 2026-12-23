@@ -22,13 +22,13 @@ func TestSettleMovesMoneyFromBuyerToSellerAndPlatform(t *testing.T) {
 
 	// value 4550, 1% fee each side 46: buyer pays 4596, seller gets 4504, platform 92
 	if response.GetTradeValue() != 4550 || response.GetBuyerFee() != 46 || response.GetSellerFee() != 46 ||
-		response.GetBuyerReleasedRemainder() != 0 || response.GetAlreadySettled() {
+		response.GetGridFeeAmount() != 0 || response.GetBuyerReleasedRemainder() != 0 || response.GetAlreadySettled() {
 		t.Errorf("response = %v", response)
 	}
 	env.assertBalances(t, buyer, 10_000-testOrderAmount, testOrderAmount-4596)
 	env.assertBalances(t, seller, 4504, 0)
 	env.assertReservedMatchesHolds(t, buyer)
-	if revenue := env.platformRevenue(t); revenue != 92 {
+	if revenue := env.systemBalance(t, "PLATFORM_REVENUE"); revenue != 92 {
 		t.Errorf("platform revenue = %d, want 92", revenue)
 	}
 	env.assertBooksBalance(t, 10_000)

@@ -23,6 +23,16 @@ func TestSettleRejections(t *testing.T) {
 		{"fill above the reserved price", func(_ *testing.T, _ *reservationEnv, buyer, seller, order uuid.UUID) *billingv1.SettleTradeRequest {
 			return fill(buyer, seller, order, 1000, testPrice+1, false)
 		}, codes.FailedPrecondition, "PRICE_EXCEEDS_RESERVATION"},
+		{"grid rate above the remaining price cap", func(_ *testing.T, _ *reservationEnv, buyer, seller, order uuid.UUID) *billingv1.SettleTradeRequest {
+			request := fill(buyer, seller, order, 1000, testPrice-400, false)
+			request.GridFeePerKwh = 401
+			return request
+		}, codes.FailedPrecondition, "PRICE_EXCEEDS_RESERVATION"},
+		{"negative grid rate", func(_ *testing.T, _ *reservationEnv, buyer, seller, order uuid.UUID) *billingv1.SettleTradeRequest {
+			request := fill(buyer, seller, order, 1000, testPrice, false)
+			request.GridFeePerKwh = -1
+			return request
+		}, codes.InvalidArgument, "BAD_AMOUNT"},
 		{"more than the hold can cover", func(_ *testing.T, _ *reservationEnv, buyer, seller, order uuid.UUID) *billingv1.SettleTradeRequest {
 			return fill(buyer, seller, order, 1100, testPrice, false)
 		}, codes.FailedPrecondition, "HOLD_INSUFFICIENT_REMAINING"},

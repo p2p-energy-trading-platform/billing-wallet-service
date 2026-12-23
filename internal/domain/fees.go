@@ -11,7 +11,8 @@ const maxIdempotencyKeyLength = 255
 
 // FeeSplit is what one trade costs each side under the balanced split model.
 type FeeSplit struct {
-	Value          int64
+	Value          int64 // gross energy value
+	GridFeeAmount  int64
 	BuyerFee       int64
 	SellerFee      int64
 	BuyerDebit     int64
@@ -19,9 +20,8 @@ type FeeSplit struct {
 	PlatformCredit int64
 }
 
-// SplitFees computes each side's fee independently from the same value. That
-// guarantees BuyerDebit == SellerCredit + PlatformCredit, so rounding leaves no
-// dust behind.
+// SplitFees computes both platform fees on the gross energy value. Settlement
+// adds any grid charge to the buyer debit after this split.
 func SplitFees(value int64, buyerFeeBps, sellerFeeBps int32) (FeeSplit, error) {
 	buyerFee, err := Fee(value, buyerFeeBps)
 	if err != nil {

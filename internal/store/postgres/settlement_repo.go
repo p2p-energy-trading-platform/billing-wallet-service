@@ -17,7 +17,7 @@ import (
 
 const settlementColumns = `trade_id, journal_id, buyer_wallet_id, seller_wallet_id, buy_order_id, sell_order_id,
 	qty_wh, price_per_kwh, trade_value, buyer_fee, seller_fee, buyer_fee_bps, seller_fee_bps,
-	buyer_fee_config_id, seller_fee_config_id, settled_at`
+	buyer_fee_config_id, seller_fee_config_id, grid_fee_per_kwh, grid_fee_amount, settled_at`
 
 // settlementMetadata is kept on the settlement's journal, so a replay can return
 // the original response.
@@ -162,10 +162,11 @@ func settle(ctx context.Context, tx pgx.Tx, request domain.SettleRequest, seller
 
 	_, err = tx.Exec(ctx,
 		`INSERT INTO trade_settlements (`+settlementColumns+`)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now())`,
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now())`,
 		request.TradeID, journalID, buyer.ID, seller.ID, request.BuyOrderID, request.SellOrderID,
 		request.QtyWh, request.PricePerKwh, plan.Split.Value, plan.Split.BuyerFee, plan.Split.SellerFee,
-		*hold.BuyerFeeBps, sellerFee.SellerFeeBps, *hold.BuyerFeeConfigID, sellerFee.ID)
+		*hold.BuyerFeeBps, sellerFee.SellerFeeBps, *hold.BuyerFeeConfigID, sellerFee.ID,
+		request.GridFeePerKwh, plan.Split.GridFeeAmount)
 	if err != nil {
 		return domain.SettlementResult{}, fmt.Errorf("insert settlement: %w", raceToRetry(err))
 	}
@@ -177,6 +178,7 @@ func settle(ctx context.Context, tx pgx.Tx, request domain.SettleRequest, seller
 	return domain.SettlementResult{
 		SettlementID:           journalID,
 		TradeValue:             plan.Split.Value,
+		GridFeeAmount:          plan.Split.GridFeeAmount,
 		BuyerFee:               plan.Split.BuyerFee,
 		SellerFee:              plan.Split.SellerFee,
 		BuyerReleasedRemainder: plan.Released,
@@ -190,12 +192,14 @@ func findReplay(ctx context.Context, db querier, request domain.SettleRequest, b
 	var metadata []byte
 	err := db.QueryRow(ctx,
 		`SELECT s.trade_id, s.journal_id, s.buyer_wallet_id, s.seller_wallet_id, s.buy_order_id, s.sell_order_id,
-		        s.qty_wh, s.price_per_kwh, s.trade_value, s.buyer_fee, s.seller_fee, j.metadata
+		        s.qty_wh, s.price_per_kwh, s.trade_value, s.buyer_fee, s.seller_fee,
+		        s.grid_fee_per_kwh, s.grid_fee_amount, j.metadata
 		 FROM trade_settlements s JOIN journals j ON j.id = s.journal_id
 		 WHERE s.trade_id = $1`, request.TradeID).
 		Scan(&settled.TradeID, &settled.JournalID, &settled.BuyerWalletID, &settled.SellerWalletID,
 			&settled.BuyOrderID, &settled.SellOrderID, &settled.QtyWh, &settled.PricePerKwh,
-			&settled.TradeValue, &settled.BuyerFee, &settled.SellerFee, &metadata)
+			&settled.TradeValue, &settled.BuyerFee, &settled.SellerFee,
+			&settled.GridFeePerKwh, &settled.GridFeeAmount, &metadata)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SettlementResult{}, false, nil
 	}
@@ -215,6 +219,7 @@ func findReplay(ctx context.Context, db querier, request domain.SettleRequest, b
 	return domain.SettlementResult{
 		SettlementID:           settled.JournalID,
 		TradeValue:             settled.TradeValue,
+		GridFeeAmount:          settled.GridFeeAmount,
 		BuyerFee:               settled.BuyerFee,
 		SellerFee:              settled.SellerFee,
 		BuyerReleasedRemainder: stored.BuyerReleasedRemainder,
@@ -239,13 +244,16 @@ func postSettlementJournal(ctx context.Context, tx pgx.Tx, request domain.Settle
 		accounts[wallet.ID] = accountID
 	}
 
-	var revenueID uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT id FROM ledger_accounts WHERE type = $1 AND wallet_id IS NULL`, domain.AccountPlatformRevenue).Scan(&revenueID)
+	var revenueID, gridID uuid.UUID
+	err := tx.QueryRow(ctx,
+		`SELECT revenue.id, grid.id FROM ledger_accounts revenue CROSS JOIN ledger_accounts grid
+		 WHERE revenue.type = $1 AND revenue.wallet_id IS NULL AND grid.type = $2 AND grid.wallet_id IS NULL`,
+		domain.AccountPlatformRevenue, domain.AccountGridFeeClearing).Scan(&revenueID, &gridID)
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("find platform revenue account: %w", mapError(err))
+		return uuid.Nil, fmt.Errorf("find settlement system accounts: %w", mapError(err))
 	}
 
-	lines := domain.SettlementLines(accounts[buyer.ID], accounts[seller.ID], revenueID, plan.Split)
+	lines := domain.SettlementLines(accounts[buyer.ID], accounts[seller.ID], revenueID, gridID, plan.Split)
 	if err := domain.ValidateBalanced(lines); err != nil {
 		return uuid.Nil, err
 	}
@@ -293,6 +301,8 @@ func publishSettlement(ctx context.Context, tx pgx.Tx, request domain.SettleRequ
 		SellerUserID:   request.SellerUserID.String(),
 		QtyWh:          request.QtyWh,
 		PricePerKwh:    request.PricePerKwh,
+		GridFeePerKwh:  request.GridFeePerKwh,
+		GridFeeAmount:  plan.Split.GridFeeAmount,
 		TradeValue:     plan.Split.Value,
 		BuyerFee:       plan.Split.BuyerFee,
 		SellerFee:      plan.Split.SellerFee,

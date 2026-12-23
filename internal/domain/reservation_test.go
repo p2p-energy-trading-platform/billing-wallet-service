@@ -22,11 +22,14 @@ func TestReservationAmount(t *testing.T) {
 		// value 4550 + 1% fee 46 (45.5 rounds up) + buffer 50
 		{name: "one kWh at 45.50", qtyWh: 1000, maxPrice: 4550, bps: 100, want: 4646},
 		{name: "zero fee still carries the buffer", qtyWh: 1000, maxPrice: 4550, bps: 0, want: 4600},
+		{name: "50 fills include a 55 unit buffer", qtyWh: 5000, maxPrice: 1495, bps: 1900, want: 8950},
+		{name: "200 fills include a 220 unit buffer", qtyWh: 20_000, maxPrice: 4505, bps: 100, want: 91_221},
 		{name: "value that rounds to zero is only the buffer", qtyWh: 1, maxPrice: 1, bps: 100, want: RoundingBufferUnits},
 		{name: "zero quantity", qtyWh: 0, maxPrice: 4550, bps: 100, wantBadArgs: true},
 		{name: "value overflows", qtyWh: math.MaxInt64, maxPrice: 1001, bps: 100, wantBadArgs: true},
 		{name: "value fits but value plus fee overflows", qtyWh: math.MaxInt64, maxPrice: 1000, bps: 100, wantBadArgs: true},
 		{name: "value plus fee fits but buffer overflows", qtyWh: math.MaxInt64, maxPrice: 1000, bps: 0, wantBadArgs: true},
+		{name: "large order buffer would overflow", qtyWh: math.MaxInt64, maxPrice: 999, bps: 0, wantBadArgs: true},
 	}
 
 	for _, tt := range tests {
@@ -44,6 +47,43 @@ func TestReservationAmount(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("ReservationAmount() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReservationCoversPartialFillRounding(t *testing.T) {
+	// These prices round up on each 100 Wh fill. The previous fixed buffer
+	// ran out before the last fill, even when the grid rate was zero.
+	for _, tt := range []struct {
+		name               string
+		fills, price, grid int64
+		bps                int32
+	}{
+		{"maximum order without grid fee", 200, 4495, 0, 100},
+		{"maximum order with grid fee", 200, 4495, 10, 100},
+		{"maximum buyer fee", 200, 4495, 10, MaxFeeBps},
+		{"exactly consumes buffer", 50, 1495, 0, 1900},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			hold := orderHold(uuid.New())
+			*hold.QtyWh, *hold.MaxPricePerKwh, *hold.BuyerFeeBps = 100*tt.fills, tt.price+tt.grid, tt.bps
+			amount, err := ReservationAmount(*hold.QtyWh, *hold.MaxPricePerKwh, tt.bps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hold.AmountTotal = amount
+			fill := validSettleRequest()
+			fill.QtyWh, fill.PricePerKwh, fill.GridFeePerKwh = 100, tt.price, tt.grid
+			for i := range tt.fills {
+				plan, err := hold.PlanSettlement(fill, 100)
+				if err != nil {
+					t.Fatalf("fill %d: %v", i+1, err)
+				}
+				hold.AmountConsumed += plan.Split.BuyerDebit
+			}
+			if hold.Remaining() < 0 {
+				t.Fatalf("consumed %d of %d reserved", hold.AmountConsumed, amount)
 			}
 		})
 	}

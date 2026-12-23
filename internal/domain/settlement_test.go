@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ func TestSettleRequestValidate(t *testing.T) {
 		{name: "self trade", change: func(r *SettleRequest) { r.SellerUserID = r.BuyerUserID }, wantErr: ErrValidation},
 		{name: "zero quantity", change: func(r *SettleRequest) { r.QtyWh = 0 }, wantErr: ErrBadAmount},
 		{name: "negative price", change: func(r *SettleRequest) { r.PricePerKwh = -1 }, wantErr: ErrBadAmount},
+		{name: "negative grid rate", change: func(r *SettleRequest) { r.GridFeePerKwh = -1 }, wantErr: ErrBadAmount},
 		{name: "no execution time", change: func(r *SettleRequest) { r.ExecutedAt = time.Time{} }, wantErr: ErrValidation},
 		{name: "executed slightly ahead of our clock", change: func(r *SettleRequest) { r.ExecutedAt = r.ExecutedAt.Add(time.Hour + 30*time.Second) }},
 		{name: "executed in the future", change: func(r *SettleRequest) { r.ExecutedAt = r.ExecutedAt.Add(time.Hour + 2*time.Minute) }, wantErr: ErrValidation},
@@ -72,6 +74,36 @@ func TestPlanSettlement(t *testing.T) {
 		sellerBps int32
 		want      SettlementPlan
 	}{
+		{
+			name: "grid fee at combined cap, platform fees on energy only", sellerBps: 100,
+			hold: func(h Hold) Hold {
+				*h.QtyWh, *h.MaxPricePerKwh, h.AmountTotal = 2000, 5000, 10150
+				return h
+			},
+			change: func(r *SettleRequest) {
+				r.QtyWh, r.PricePerKwh, r.GridFeePerKwh, r.BuyOrderFinal = 2000, 4600, 400, true
+			},
+			want: SettlementPlan{
+				Split:    FeeSplit{Value: 9200, GridFeeAmount: 800, BuyerFee: 92, SellerFee: 92, BuyerDebit: 10092, SellerCredit: 9108, PlatformCredit: 184},
+				Released: 58, HoldStatus: HoldReleased,
+			},
+		},
+		{
+			name:   "two halves round to one unit in total",
+			change: func(r *SettleRequest) { r.QtyWh, r.PricePerKwh, r.GridFeePerKwh = 100, 405, 5 },
+			want: SettlementPlan{
+				Split:      FeeSplit{Value: 41, BuyerDebit: 41, SellerCredit: 41},
+				HoldStatus: HoldActive,
+			},
+		},
+		{
+			name:   "grid receives the carry from combined rounding",
+			change: func(r *SettleRequest) { r.QtyWh, r.PricePerKwh, r.GridFeePerKwh = 100, 404, 1 },
+			want: SettlementPlan{
+				Split:      FeeSplit{Value: 40, GridFeeAmount: 1, BuyerDebit: 41, SellerCredit: 40},
+				HoldStatus: HoldActive,
+			},
+		},
 		{
 			name: "fill at the limit, not final", sellerBps: 100,
 			want: SettlementPlan{
@@ -156,6 +188,27 @@ func TestPlanSettlementRejections(t *testing.T) {
 		wantErr error
 	}{
 		{name: "fill above the reserved price", change: func(r *SettleRequest) { r.PricePerKwh = 4551 }, wantErr: ErrPriceExceedsReservation},
+		{name: "grid rate pushes price over cap", change: func(r *SettleRequest) { r.GridFeePerKwh = 1 }, wantErr: ErrPriceExceedsReservation},
+		{name: "negative grid rate", change: func(r *SettleRequest) { r.GridFeePerKwh = -1 }, wantErr: ErrBadAmount},
+		{name: "combined rate would overflow", change: func(r *SettleRequest) { r.GridFeePerKwh = math.MaxInt64 }, wantErr: ErrPriceExceedsReservation},
+		{
+			name:    "combined amount overflows",
+			hold:    func(h Hold) Hold { *h.MaxPricePerKwh = math.MaxInt64; return h },
+			change:  func(r *SettleRequest) { r.QtyWh, r.GridFeePerKwh = 1001, math.MaxInt64-r.PricePerKwh },
+			wantErr: ErrBadAmount,
+		},
+		{
+			name:    "buyer fee overflows the combined debit",
+			hold:    func(h Hold) Hold { *h.MaxPricePerKwh = math.MaxInt64; return h },
+			change:  func(r *SettleRequest) { r.GridFeePerKwh = math.MaxInt64 - r.PricePerKwh },
+			wantErr: ErrBadAmount,
+		},
+		{
+			name:    "energy fits but grid charge exceeds remaining hold",
+			hold:    func(h Hold) Hold { h.AmountConsumed = 100; return h },
+			change:  func(r *SettleRequest) { r.PricePerKwh, r.GridFeePerKwh = 4000, 550 },
+			wantErr: ErrHoldInsufficient,
+		},
 		{name: "hold cannot cover the fill", hold: func(h Hold) Hold { h.AmountConsumed = 100; return h }, change: func(r *SettleRequest) { r.QtyWh = 1000 }, wantErr: ErrHoldInsufficient},
 		{name: "released hold", hold: func(h Hold) Hold { h.Status = HoldReleased; return h }, wantErr: ErrHoldNotFound},
 		{name: "expired hold", hold: func(h Hold) Hold { h.Status = HoldExpired; return h }, wantErr: ErrHoldNotFound},
@@ -183,10 +236,20 @@ func TestPlanSettlementRejections(t *testing.T) {
 }
 
 func TestSettlementLines(t *testing.T) {
-	buyer, seller, revenue := uuid.New(), uuid.New(), uuid.New()
+	buyer, seller, revenue, grid := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+
+	t.Run("grid clearing is separate from platform revenue", func(t *testing.T) {
+		lines := SettlementLines(buyer, seller, revenue, grid, FeeSplit{BuyerDebit: 10092, SellerCredit: 9108, PlatformCredit: 184, GridFeeAmount: 800})
+		if len(lines) != 4 || lines[3].AccountID != grid || lines[3].Amount != 800 {
+			t.Fatalf("lines = %+v, want 800 in grid clearing", lines)
+		}
+		if err := ValidateBalanced(lines); err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	t.Run("three lines that balance", func(t *testing.T) {
-		lines := SettlementLines(buyer, seller, revenue, FeeSplit{BuyerDebit: 4596, SellerCredit: 4504, PlatformCredit: 92})
+		lines := SettlementLines(buyer, seller, revenue, grid, FeeSplit{BuyerDebit: 4596, SellerCredit: 4504, PlatformCredit: 92})
 
 		want := []LedgerLine{{AccountID: buyer, Amount: -4596}, {AccountID: seller, Amount: 4504}, {AccountID: revenue, Amount: 92}}
 		if len(lines) != len(want) {
@@ -204,7 +267,7 @@ func TestSettlementLines(t *testing.T) {
 
 	// ledger_lines refuses a zero amount, so a fee that rounds to nothing has no line.
 	t.Run("no revenue line when both fees round to zero", func(t *testing.T) {
-		lines := SettlementLines(buyer, seller, revenue, FeeSplit{BuyerDebit: 49, SellerCredit: 49})
+		lines := SettlementLines(buyer, seller, revenue, grid, FeeSplit{BuyerDebit: 49, SellerCredit: 49})
 
 		if len(lines) != 2 {
 			t.Fatalf("lines = %+v, want buyer and seller only", lines)
@@ -243,6 +306,7 @@ func TestTradeSettlementMatchesRequest(t *testing.T) {
 	}{
 		{"different quantity", func(r *SettleRequest) { r.QtyWh++ }, buyerWallet, sellerWallet},
 		{"different price", func(r *SettleRequest) { r.PricePerKwh++ }, buyerWallet, sellerWallet},
+		{"different grid rate", func(r *SettleRequest) { r.GridFeePerKwh++ }, buyerWallet, sellerWallet},
 		{"different buy order", func(r *SettleRequest) { r.BuyOrderID = uuid.New() }, buyerWallet, sellerWallet},
 		{"different sell order", func(r *SettleRequest) { r.SellOrderID = uuid.New() }, buyerWallet, sellerWallet},
 		{"different buyer", func(*SettleRequest) {}, uuid.New(), sellerWallet},

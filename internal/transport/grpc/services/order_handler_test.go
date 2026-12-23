@@ -197,9 +197,10 @@ func settleTradeRequest() *billingv1.SettleTradeRequest {
 func TestSettleTradeMapsTheRequestAndResponse(t *testing.T) {
 	settlementID := uuid.New()
 	settlements := &fakeSettlementUsecase{result: domain.SettlementResult{
-		SettlementID: settlementID, TradeValue: 4550, BuyerFee: 46, SellerFee: 46, BuyerReleasedRemainder: 50, AlreadySettled: true,
+		SettlementID: settlementID, TradeValue: 4550, GridFeeAmount: 200, BuyerFee: 46, SellerFee: 46, BuyerReleasedRemainder: 50, AlreadySettled: true,
 	}}
 	request := settleTradeRequest()
+	request.GridFeePerKwh = 200
 
 	response, err := NewOrderHandler(&fakeReservationUsecase{}, settlements, discardLogger()).SettleTrade(context.Background(), request)
 
@@ -210,11 +211,11 @@ func TestSettleTradeMapsTheRequestAndResponse(t *testing.T) {
 	if got.TradeID.String() != request.GetTradeId() || got.BuyOrderID.String() != request.GetBuyOrderId() ||
 		got.SellOrderID.String() != request.GetSellOrderId() || got.BuyerUserID.String() != request.GetBuyerUserId() ||
 		got.SellerUserID.String() != request.GetSellerUserId() || got.QtyWh != 1000 || got.PricePerKwh != 4550 ||
-		!got.BuyOrderFinal || !got.ExecutedAt.Equal(request.GetExecutedAt().AsTime()) {
+		got.GridFeePerKwh != 200 || !got.BuyOrderFinal || !got.ExecutedAt.Equal(request.GetExecutedAt().AsTime()) {
 		t.Errorf("request = %+v", got)
 	}
 	if response.GetSettlementId() != settlementID.String() || response.GetTradeValue() != 4550 || response.GetBuyerFee() != 46 ||
-		response.GetSellerFee() != 46 || response.GetBuyerReleasedRemainder() != 50 || !response.GetAlreadySettled() {
+		response.GetGridFeeAmount() != 200 || response.GetSellerFee() != 46 || response.GetBuyerReleasedRemainder() != 50 || !response.GetAlreadySettled() {
 		t.Errorf("response = %v", response)
 	}
 }
