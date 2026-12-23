@@ -48,6 +48,7 @@ var (
 	ErrHoldNotFound            = errors.New("domain: hold not found or already terminal")
 	ErrHoldInsufficient        = errors.New("domain: hold remaining amount insufficient for settlement")
 	ErrIdempotencyConflict     = errors.New("domain: idempotency key conflict with different payload")
+	ErrPaymentDeclined         = errors.New("domain: payment declined by the card issuer")
 	ErrMarketOrderNeedsCollar  = errors.New("domain: market buy order requires a price collar")
 	ErrPriceExceedsReservation = errors.New("domain: fill price exceeds reservation price collar")
 	ErrWebhookSignatureInvalid = errors.New("domain: stripe webhook signature verification failed")
