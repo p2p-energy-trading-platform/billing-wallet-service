@@ -154,6 +154,28 @@ func (u *WalletUsecase) CreateDepositIntent(ctx context.Context, in CreateDeposi
 	var customerID string
 	if in.PaymentMethodID != "" {
 		customerID, err = u.ownCard(ctx, in.UserID, in.PaymentMethodID)
+		if err != nil {
+			return DepositIntentResult{}, err
+		}
+
+		cards, err := u.provider.ListCards(ctx, customerID)
+		if err != nil {
+			return DepositIntentResult{}, err
+		}
+		found := false
+		for _, card := range cards.Cards {
+			if card.ID != in.PaymentMethodID {
+				continue
+			}
+			found = true
+			if isCardExpired(card.ExpMonth, card.ExpYear, time.Now()) {
+				return DepositIntentResult{}, domain.NewValidationError("payment_method_id", "card has expired")
+			}
+			break
+		}
+		if !found {
+			return DepositIntentResult{}, fmt.Errorf("%w: payment method", domain.ErrNotFound)
+		}
 	} else {
 		// Checkout saves the card on this customer, for one-click deposits later.
 		customerID, err = u.stripeCustomer(ctx, in.UserID, true)
