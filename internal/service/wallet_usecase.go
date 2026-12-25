@@ -31,6 +31,7 @@ type WalletStore interface {
 type DepositStore interface {
 	CreatePendingDeposits(ctx context.Context, userID uuid.UUID, idempotencyKey string, d domain.Deposit) (domain.Deposit, error)
 	AttachProviderRef(ctx context.Context, depositID uuid.UUID, providerRef string) (domain.Deposit, error)
+	FailPendingDepositWithProviderRef(ctx context.Context, depositID uuid.UUID, providerRef string) error
 	GetDepositForUser(ctx context.Context, userID, depositID uuid.UUID) (domain.Deposit, error)
 	ConfirmDepositWebhook(
 		ctx context.Context,
@@ -200,6 +201,9 @@ func (u *WalletUsecase) CreateDepositIntent(ctx context.Context, in CreateDeposi
 	if err != nil {
 		return DepositIntentResult{}, err
 	}
+	if dep.Status == domain.DepositFailed && dep.ProviderRef != nil && strings.HasPrefix(*dep.ProviderRef, "pi_") {
+		return DepositIntentResult{}, domain.ErrPaymentDeclined
+	}
 	if dep.Status != domain.DepositPending || dep.ExpiresAt == nil {
 		// A retry of a deposit that has already finished: nothing left to pay.
 		return DepositIntentResult{Deposit: dep}, nil
@@ -264,7 +268,15 @@ func (u *WalletUsecase) chargeSavedCard(ctx context.Context, in CreateDepositInp
 		IdempotencyKey:  "charge:" + dep.ID.String(),
 	})
 	if err != nil {
-		// No PaymentIntent is attached; the reconciler expires the pending deposit.
+		if errors.Is(err, domain.ErrPaymentDeclined) && charge.ProviderRef != "" {
+			if saveErr := u.dStore.FailPendingDepositWithProviderRef(ctx, dep.ID, charge.ProviderRef); saveErr != nil {
+				u.logger.Error("failed to record declined saved-card deposit",
+					slog.String("deposit_id", dep.ID.String()),
+					slog.String("provider_ref", charge.ProviderRef),
+					slog.Any("error", saveErr),
+				)
+			}
+		}
 		return DepositIntentResult{}, err
 	}
 
