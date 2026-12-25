@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"billing-wallet-service/internal/domain"
@@ -33,8 +34,26 @@ func (u *WalletUsecase) ListPaymentMethods(ctx context.Context, userID uuid.UUID
 	if err != nil {
 		return nil, err
 	}
-	methods := make([]PaymentMethod, 0, len(list.Cards))
-	for _, card := range list.Cards {
+	keep, extra := dedupeCards(list.Cards)
+	for _, old := range extra {
+		if old.ID == list.DefaultID {
+			for _, k := range keep {
+				if k.Fingerprint != old.Fingerprint {
+					continue
+				}
+				if err := u.provider.SetDefaultPaymentMethod(ctx, customerID, k.ID); err != nil {
+					return nil, err
+				}
+				list.DefaultID = k.ID
+			}
+		}
+		// A failed detach is retried on the next list; the copy stays hidden.
+		if err := u.provider.DetachPaymentMethod(ctx, old.ID); err != nil {
+			slog.WarnContext(ctx, "detach duplicate card", "payment_method_id", old.ID, "error", err)
+		}
+	}
+	methods := make([]PaymentMethod, 0, len(keep))
+	for _, card := range keep {
 		methods = append(methods, PaymentMethod{
 			ID: card.ID, Brand: card.Brand, Last4: card.Last4,
 			ExpMonth: card.ExpMonth, ExpYear: card.ExpYear,
