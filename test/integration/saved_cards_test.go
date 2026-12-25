@@ -73,7 +73,6 @@ func (f *fakeStripe) saveCard(customerID, brand, last4 string) string {
 	return id
 }
 
-
 func (f *fakeStripe) setCardFingerprint(id, fingerprint string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
