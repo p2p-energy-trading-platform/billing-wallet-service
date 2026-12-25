@@ -65,8 +65,18 @@ func (f *fakeStripe) saveCard(customerID, brand, last4 string) string {
 	c := f.cardsState()
 	id := "pm_test_" + uuid.NewString()
 	c.owner[id] = customerID
-	c.cards[id] = stripe.Card{ID: id, Brand: brand, Last4: last4, ExpMonth: 9, ExpYear: 2030}
+	c.cards[id] = stripe.Card{ID: id, Brand: brand, Last4: last4, ExpMonth: 9, ExpYear: 2099}
 	return id
+}
+
+func (f *fakeStripe) setCardExpiry(id string, month, year int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.cardsState()
+	card := c.cards[id]
+	card.ExpMonth = month
+	card.ExpYear = year
+	c.cards[id] = card
 }
 
 func (f *fakeStripe) ListCards(_ context.Context, customerID string) (stripe.CardList, error) {
@@ -218,6 +228,28 @@ func TestSavedCardsAreListedWithTheDefault(t *testing.T) {
 		if card.IsDefault != (card.ID == visa) {
 			t.Fatalf("card %+v: default should be only the visa", card)
 		}
+	}
+}
+
+func TestExpiredSavedCardIsRejectedBeforeDepositAndCharge(t *testing.T) {
+	e := newDepositIntentEnv(t)
+	user := uuid.New()
+	card := e.addCard(t, user, "visa", "4242")
+	e.stripe.setCardExpiry(card, 1, 2000)
+
+	_, err := e.oneClick(user, "expired-card", 5_000, card)
+	var validationErr *domain.ValidationError
+	if !errors.Is(err, domain.ErrValidation) || !errors.As(err, &validationErr) {
+		t.Fatalf("error = %v, want validation error", err)
+	}
+	if validationErr.Field != "payment_method_id" || validationErr.Reason != "card has expired" {
+		t.Fatalf("validation error = %+v, want expired payment_method_id", validationErr)
+	}
+	if count := e.depositCount(t, user); count != 0 {
+		t.Fatalf("deposit rows = %d, want none", count)
+	}
+	if charges := len(e.stripe.cardsState().charges); charges != 0 {
+		t.Fatalf("charges = %d, want none", charges)
 	}
 }
 
