@@ -88,6 +88,22 @@ func (r *DepositRepo) AttachProviderRef(ctx context.Context, depositID uuid.UUID
 	return dep, nil
 }
 
+func (r *DepositRepo) FailPendingDepositWithProviderRef(ctx context.Context, depositID uuid.UUID, providerRef string) error {
+	result, err := r.pool.Exec(ctx, `
+		UPDATE deposits
+		SET provider_ref = $2, status = $3
+		WHERE id = $1 AND status = $4`,
+		depositID, providerRef, domain.DepositFailed, domain.DepositPending,
+	)
+	if err != nil {
+		return fmt.Errorf("mark pending deposit failed: %w", mapError(err))
+	}
+	if result.RowsAffected() == 0 {
+		return fmt.Errorf("%w: pending deposit", domain.ErrNotFound)
+	}
+	return nil
+}
+
 func (r *DepositRepo) GetDepositForUser(ctx context.Context, userID, depositID uuid.UUID) (domain.Deposit, error) {
 	row := r.pool.QueryRow(ctx, `
 		SELECT d.id, d.wallet_id, d.amount, d.provider, d.provider_ref, d.provider_payment_ref,
