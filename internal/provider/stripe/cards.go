@@ -183,7 +183,11 @@ func (c *Client) ChargeSavedCard(ctx context.Context, in ChargeInput) (ChargeRes
 		var stripeErr *stripego.Error
 		if errors.As(err, &stripeErr) && stripeErr.Type == stripego.ErrorTypeCard {
 			// The user's own card problem ("Your card was declined."): safe to show.
-			return ChargeResult{}, fmt.Errorf("%w: %s", domain.ErrPaymentDeclined, stripeErr.Msg)
+			result := ChargeResult{}
+			if stripeErr.PaymentIntent != nil {
+				result.ProviderRef = stripeErr.PaymentIntent.ID
+			}
+			return result, fmt.Errorf("%w: %s", domain.ErrPaymentDeclined, stripeErr.Msg)
 		}
 		return ChargeResult{}, fmt.Errorf("%w: stripe charge saved card: %v", domain.ErrUnavailable, err)
 	}
