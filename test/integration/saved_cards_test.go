@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,17 +20,19 @@ import (
 // ---- saved cards on the Stripe stand-in ----
 
 type fakeCards struct {
-	customers  map[string]string // customer id -> wallet id
-	created    int               // CreateCustomer calls that made a new customer
-	owner      map[string]string // payment method id -> customer id
-	cards      map[string]stripe.Card
-	defaults   map[string]string // customer id -> default payment method id
-	detached   []string
-	setups     []stripe.SetupInput
-	charges    map[string]stripe.ChargeInput // idempotency key -> first charge
-	chargeRefs map[string]stripe.ChargeResult
-	redirect   string // when set, charges need 3-D Secure on this page
-	decline    bool
+	customers    map[string]string // customer id -> wallet id
+	created      int               // CreateCustomer calls that made a new customer
+	owner        map[string]string // payment method id -> customer id
+	cards        map[string]stripe.Card
+	defaults     map[string]string // customer id -> default payment method id
+	detached     []string
+	setups       []stripe.SetupInput
+	charges      map[string]stripe.ChargeInput // idempotency key -> first charge
+	chargeRefs   map[string]stripe.ChargeResult
+	chargeErrors map[string]error
+	chargeCalls  int
+	redirect     string // when set, charges need 3-D Secure on this page
+	decline      bool
 }
 
 func (f *fakeStripe) cardsState() *fakeCards {
@@ -37,6 +40,7 @@ func (f *fakeStripe) cardsState() *fakeCards {
 		f.cardState = &fakeCards{
 			customers: map[string]string{}, owner: map[string]string{}, cards: map[string]stripe.Card{},
 			defaults: map[string]string{}, charges: map[string]stripe.ChargeInput{}, chargeRefs: map[string]stripe.ChargeResult{},
+			chargeErrors: map[string]error{},
 		}
 	}
 	return f.cardState
@@ -116,19 +120,20 @@ func (f *fakeStripe) ChargeSavedCard(_ context.Context, in stripe.ChargeInput) (
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := f.cardsState()
-	if c.decline {
-		return stripe.ChargeResult{}, fmt.Errorf("%w: Your card was declined.", domain.ErrPaymentDeclined)
-	}
+	c.chargeCalls++
 	if first, ok := c.charges[in.IdempotencyKey]; ok {
 		if first != in {
 			return stripe.ChargeResult{}, fmt.Errorf("%w: keys for idempotent requests can only be used with the same parameters", domain.ErrUnavailable)
 		}
-		return c.chargeRefs[in.IdempotencyKey], nil
+		return c.chargeRefs[in.IdempotencyKey], c.chargeErrors[in.IdempotencyKey]
 	}
 	result := stripe.ChargeResult{ProviderRef: "pi_test_" + uuid.NewString(), RedirectURL: c.redirect}
 	c.charges[in.IdempotencyKey] = in
 	c.chargeRefs[in.IdempotencyKey] = result
-	return result, nil
+	if c.decline {
+		c.chargeErrors[in.IdempotencyKey] = fmt.Errorf("%w: Your card was declined.", domain.ErrPaymentDeclined)
+	}
+	return result, c.chargeErrors[in.IdempotencyKey]
 }
 
 // ---- helpers ----
@@ -337,16 +342,58 @@ func TestRetriedOneClickDepositReturnsTheSameCharge(t *testing.T) {
 	}
 }
 
-func TestDeclinedCardIsReported(t *testing.T) {
+func TestDeclinedCardIsFailedWebhookIsHandledAndRetryIsDeclined(t *testing.T) {
 	e := newDepositIntentEnv(t)
 	user := uuid.New()
 	card := e.addCard(t, user, "visa", "0002")
 	e.stripe.cardsState().decline = true
 
-	_, err := e.oneClick(user, "declined", 5_000, card)
-
+	const key = "declined"
+	_, err := e.oneClick(user, key, 5_000, card)
 	if !errors.Is(err, domain.ErrPaymentDeclined) {
 		t.Fatalf("err = %v, want ErrPaymentDeclined", err)
+	}
+	var depositID uuid.UUID
+	var providerRef, status string
+	if err := e.db.QueryRowContext(context.Background(), `
+		SELECT d.id, d.provider_ref, d.status
+		FROM deposits d JOIN wallets w ON w.id = d.wallet_id
+		WHERE w.user_id = $1 AND d.idempotency_key = $2`, user, key).
+		Scan(&depositID, &providerRef, &status); err != nil {
+		t.Fatalf("load declined deposit: %v", err)
+	}
+	if status != string(domain.DepositFailed) {
+		t.Fatalf("status = %s, want FAILED", status)
+	}
+	if !strings.HasPrefix(providerRef, "pi_test_") {
+		t.Fatalf("provider_ref = %q, want a PaymentIntent ID", providerRef)
+	}
+	e.assertBalances(t, user, 0, 0)
+
+	if err := e.receiveWebhook(t, stripe.WebhookEvent{
+		EventID: "evt_declined", Type: "payment_intent.payment_failed", ProviderRef: providerRef,
+		PaymentIntent: providerRef, PaymentStatus: "unpaid", Currency: "lkr", SavedCard: true,
+	}); err != nil {
+		t.Fatalf("payment_failed webhook after decline: %v", err)
+	}
+	deposit, err := e.usecase.GetDeposit(context.Background(), user, depositID)
+	if err != nil {
+		t.Fatalf("get declined deposit after webhook: %v", err)
+	}
+	if deposit.Status != domain.DepositFailed || deposit.ProviderRef == nil || *deposit.ProviderRef != providerRef {
+		t.Fatalf("deposit after webhook = %+v, want unchanged FAILED deposit", deposit)
+	}
+	e.assertBalances(t, user, 0, 0)
+
+	_, err = e.oneClick(user, key, 5_000, card)
+	if !errors.Is(err, domain.ErrPaymentDeclined) {
+		t.Fatalf("retry err = %v, want ErrPaymentDeclined", err)
+	}
+	if calls := e.stripe.cardsState().chargeCalls; calls != 1 {
+		t.Fatalf("saved-card charge calls = %d, want 1", calls)
+	}
+	if count := e.depositCount(t, user); count != 1 {
+		t.Fatalf("deposit count = %d, want 1", count)
 	}
 	e.assertBalances(t, user, 0, 0)
 }
