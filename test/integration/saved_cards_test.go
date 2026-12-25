@@ -69,6 +69,15 @@ func (f *fakeStripe) saveCard(customerID, brand, last4 string) string {
 	return id
 }
 
+func (f *fakeStripe) setCardFingerprint(id, fingerprint string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := f.cardsState()
+	card := c.cards[id]
+	card.Fingerprint = fingerprint
+	c.cards[id] = card
+}
+
 func (f *fakeStripe) ListCards(_ context.Context, customerID string) (stripe.CardList, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -218,6 +227,39 @@ func TestSavedCardsAreListedWithTheDefault(t *testing.T) {
 		if card.IsDefault != (card.ID == visa) {
 			t.Fatalf("card %+v: default should be only the visa", card)
 		}
+	}
+}
+
+func TestDuplicateCardsAreDeduplicatedAndDefaultIsPreserved(t *testing.T) {
+	e := newDepositIntentEnv(t)
+	user := uuid.New()
+	first := e.addCard(t, user, "visa", "4242")
+	second := e.addCard(t, user, "visa", "4242")
+	e.stripe.setCardFingerprint(first, "shared_fingerprint")
+	e.stripe.setCardFingerprint(second, "shared_fingerprint")
+
+	defaultID, keptID := first, second
+	if defaultID > keptID {
+		defaultID, keptID = keptID, defaultID
+	}
+	if err := e.usecase.SetDefaultPaymentMethod(context.Background(), user, defaultID); err != nil {
+		t.Fatal(err)
+	}
+
+	cards, err := e.usecase.ListPaymentMethods(context.Background(), user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 {
+		t.Fatalf("cards = %+v, want one card", cards)
+	}
+	if cards[0].ID != keptID || !cards[0].IsDefault {
+		t.Fatalf("card = %+v, want kept card %q as default", cards[0], keptID)
+	}
+
+	detached := e.stripe.cardsState().detached
+	if len(detached) != 1 || detached[0] != defaultID {
+		t.Fatalf("detached = %v, want duplicate %q", detached, defaultID)
 	}
 }
 

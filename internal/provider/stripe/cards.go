@@ -12,11 +12,13 @@ import (
 
 // Card is a saved card as Stripe reports it. No card number is ever stored by billing.
 type Card struct {
-	ID       string
-	Brand    string
-	Last4    string
-	ExpMonth int64
-	ExpYear  int64
+	ID          string
+	Brand       string
+	Last4       string
+	ExpMonth    int64
+	ExpYear     int64
+	Fingerprint string
+	Created     int64
 }
 
 type CardList struct {
@@ -90,11 +92,13 @@ func (c *Client) ListCards(ctx context.Context, customerID string) (CardList, er
 			continue
 		}
 		list.Cards = append(list.Cards, Card{
-			ID:       pm.ID,
-			Brand:    string(pm.Card.Brand),
-			Last4:    pm.Card.Last4,
-			ExpMonth: pm.Card.ExpMonth,
-			ExpYear:  pm.Card.ExpYear,
+			ID:          pm.ID,
+			Brand:       string(pm.Card.Brand),
+			Last4:       pm.Card.Last4,
+			ExpMonth:    pm.Card.ExpMonth,
+			ExpYear:     pm.Card.ExpYear,
+			Fingerprint: pm.Card.Fingerprint,
+			Created:     pm.Created,
 		})
 	}
 	return list, nil
