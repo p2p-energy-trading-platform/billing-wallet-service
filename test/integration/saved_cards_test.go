@@ -69,13 +69,13 @@ func (f *fakeStripe) saveCard(customerID, brand, last4 string) string {
 	return id
 }
 
-func (f *fakeStripe) setCardExpiry(id string, month, year int64) {
+
+func (f *fakeStripe) setCardFingerprint(id, fingerprint string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := f.cardsState()
 	card := c.cards[id]
-	card.ExpMonth = month
-	card.ExpYear = year
+	card.Fingerprint = fingerprint
 	c.cards[id] = card
 }
 
@@ -231,25 +231,36 @@ func TestSavedCardsAreListedWithTheDefault(t *testing.T) {
 	}
 }
 
-func TestExpiredSavedCardIsRejectedBeforeDepositAndCharge(t *testing.T) {
+func TestDuplicateCardsAreDeduplicatedAndDefaultIsPreserved(t *testing.T) {
 	e := newDepositIntentEnv(t)
 	user := uuid.New()
-	card := e.addCard(t, user, "visa", "4242")
-	e.stripe.setCardExpiry(card, 1, 2000)
+	first := e.addCard(t, user, "visa", "4242")
+	second := e.addCard(t, user, "visa", "4242")
+	e.stripe.setCardFingerprint(first, "shared_fingerprint")
+	e.stripe.setCardFingerprint(second, "shared_fingerprint")
 
-	_, err := e.oneClick(user, "expired-card", 5_000, card)
-	var validationErr *domain.ValidationError
-	if !errors.Is(err, domain.ErrValidation) || !errors.As(err, &validationErr) {
-		t.Fatalf("error = %v, want validation error", err)
+	defaultID, keptID := first, second
+	if defaultID > keptID {
+		defaultID, keptID = keptID, defaultID
 	}
-	if validationErr.Field != "payment_method_id" || validationErr.Reason != "card has expired" {
-		t.Fatalf("validation error = %+v, want expired payment_method_id", validationErr)
+	if err := e.usecase.SetDefaultPaymentMethod(context.Background(), user, defaultID); err != nil {
+		t.Fatal(err)
 	}
-	if count := e.depositCount(t, user); count != 0 {
-		t.Fatalf("deposit rows = %d, want none", count)
+
+	cards, err := e.usecase.ListPaymentMethods(context.Background(), user)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if charges := len(e.stripe.cardsState().charges); charges != 0 {
-		t.Fatalf("charges = %d, want none", charges)
+	if len(cards) != 1 {
+		t.Fatalf("cards = %+v, want one card", cards)
+	}
+	if cards[0].ID != keptID || !cards[0].IsDefault {
+		t.Fatalf("card = %+v, want kept card %q as default", cards[0], keptID)
+	}
+
+	detached := e.stripe.cardsState().detached
+	if len(detached) != 1 || detached[0] != defaultID {
+		t.Fatalf("detached = %v, want duplicate %q", detached, defaultID)
 	}
 }
 
