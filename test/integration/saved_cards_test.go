@@ -65,9 +65,10 @@ func (f *fakeStripe) saveCard(customerID, brand, last4 string) string {
 	c := f.cardsState()
 	id := "pm_test_" + uuid.NewString()
 	c.owner[id] = customerID
-	c.cards[id] = stripe.Card{ID: id, Brand: brand, Last4: last4, ExpMonth: 9, ExpYear: 2030}
+	c.cards[id] = stripe.Card{ID: id, Brand: brand, Last4: last4, ExpMonth: 9, ExpYear: 2099}
 	return id
 }
+
 
 func (f *fakeStripe) setCardFingerprint(id, fingerprint string) {
 	f.mu.Lock()
